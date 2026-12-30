@@ -17,5 +17,12 @@ export async function createRenderer(canvas) {
   // Tone maps inside each material, so Quest renders one MSAA pass with no full-screen copy.
   const direct = webgpu ? new THREE.DirectRenderPipeline(renderer) : null;
   const render = (scene, camera) => (direct ? direct.render(scene, camera) : renderer.render(scene, camera));
-  return { renderer, render, webgpu, vrSupported, hasXRGPU };
+  // Compiles without drawing. The direct pipeline sets its own output format only while it renders, so the compile starts from inside that call.
+  const compile = (scene, camera, onProgress = null) => {
+    if (!direct) return renderer.compileAsync(scene, camera, null, onProgress);
+    let done; renderer.render = (s, c) => { done = renderer.compileAsync(s, c, null, onProgress); };
+    try { direct.render(scene, camera); } finally { delete renderer.render; }
+    return done;
+  };
+  return { renderer, render, compile, webgpu, vrSupported, hasXRGPU };
 }

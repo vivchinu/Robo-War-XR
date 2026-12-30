@@ -1,12 +1,16 @@
 // Game flow and combat. Runs identically for VR hands, controllers and desktop input.
 import * as THREE from 'three/webgpu';
+import { uniform } from 'three/tsl';
 import { createHologram, createUber, U } from '../gfx/materials.js';
 import { createCockpit } from '../gfx/cockpit.js';
 import { HandRig } from '../gfx/hands.js';
 import { TextPanel, PokeButton, createBar, createThreatRing, fitText, wrapText, plate, FONT, FONT_TITLE } from '../gfx/hud.js';
-import { createOrb, createBeam, createFade } from '../gfx/energy.js';
-import { buildMech, createRigidMesh, createRigidSkeleton, MechPoser, createPose, BONES } from '../gfx/mech.js';
+import { createOrb, createBeam, createFade, createVortex, createOverdrive } from '../gfx/energy.js';
+import { buildMech, createRigidMesh, createRigidSkeleton, MechPoser, createPose, BONES, BONE, STANDARD } from '../gfx/mech.js';
 import { GATE } from '../gfx/world.js';
+import { PilotArm } from '../gfx/arm.js';
+import { createHangar } from '../gfx/hangar.js';
+import { Cinema, launchShots, entranceShots, finisherShots } from './cinema.js';
 import { PilotInput, ORIENT } from '../xr/input.js';
 import { HandEvents, OneEuroVec3, TUNING, isGuard, isOverdrivePose } from '../xr/gestures.js';
 import { createJointSet, poseHand } from '../xr/syntheticHand.js';
@@ -18,15 +22,15 @@ import { OPPONENTS, ATTACKS, PLAYER_MAX_HP, ENERGY_MAX, OVERDRIVE_MAX, BLAST_COS
 const V = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z);
 const damp = THREE.MathUtils.damp, clamp = THREE.MathUtils.clamp;
 const _a = V(), _b = V(), _c = V(), _q = new THREE.Quaternion(), _qq = new THREE.Quaternion(), _m = new THREE.Matrix4(), _e = new THREE.Euler();
-const EYE = V(0, EYE_HEIGHT, 0);
+const EYE = V(0, EYE_HEIGHT, 0), FWD = V(0, 0, -1), GONE = new THREE.Matrix4().makeScale(0, 0, 0);
 const store = { get: (k) => { try { return localStorage.getItem('robowar.' + k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem('robowar.' + k, v); } catch { /* private mode */ } } };
 
 export class Game {
-  constructor({ scene, camera, world, cars, fx, audio, detail }) {
-    Object.assign(this, { scene, camera, world, cars, fx, audio });
+  constructor({ scene, camera, world, cars, fx, audio, detail, assets }) {
+    Object.assign(this, { scene, camera, world, cars, fx, audio, assets });
     this.tuning = TUNING;
     this.cab = new THREE.Group(); this.cab.position.copy(EYE); scene.add(this.cab);
-    this.cockpit = createCockpit(detail); this.cab.add(this.cockpit.group);
+    this.cockpit = createCockpit(detail, assets); this.cab.add(this.cockpit.group);
     this.rig = new THREE.Group(); this.cab.add(this.rig); this.rig.add(camera);
     this.input = new PilotInput(this.rig, camera);
     this.events = [new HandEvents(), new HandEvents()];
@@ -34,10 +38,12 @@ export class Game {
     // Hands: pilot gloves, robot hands, guide ghosts
     const gloveMat = createUber(detail, { wet: 0, detailScale: 7 }), robotMat = createUber(detail, { wet: 0.25, detailScale: 1.4 });
     this.gloves = ['left', 'right'].map((s) => new HandRig('glove', s, gloveMat));
-    this.robots = ['left', 'right'].map((s) => new HandRig('robot', s, robotMat));
+    const armMat = createUber(detail, { maps: assets.kuma.maps, wet: 0.3, detailScale: 1.2 });
+    this.robots = ['left', 'right'].map((s) => new HandRig('robot', s, robotMat, { geometry: assets.kuma.lods[0], material: armMat }));
     this.ghostMat = createHologram({ opacity: 0.6, lines: 420 });
     this.ghosts = ['left', 'right'].map((s) => new HandRig('glove', s, this.ghostMat));
     for (const r of [...this.gloves, ...this.robots, ...this.ghosts]) this.cab.add(r.mesh);
+    for (const r of this.robots) this.cab.add(r.arm.mesh);
     this.ghosts.forEach((g) => { g.mesh.renderOrder = 30; g.mesh.visible = false; });
     this.ghostJoints = [createJointSet(), createJointSet()];
     this.arm = [0, 1].map((i) => ({ wrist: V(ROBOT_REST.x + (i ? 0.8 : -0.8), ROBOT_REST.y, ROBOT_REST.z), prev: V(), vel: V(), fist: V(), fistPrev: V(), palm: V(), filter: new OneEuroVec3(), target: V(), whoosh: 0, car: null, aimCar: null, seekCar: null, dwell: 0, aimFor: 0, contact: false }));
@@ -46,27 +52,38 @@ export class Game {
     // The player's own robot: full size on the title screen, a live hologram on the console in play
     this.selfSkeleton = createRigidSkeleton(BONES); this.selfPoser = new MechPoser(); this.selfPose = createPose();
     const selfGeo = buildMech('player');
-    this.hero = createRigidMesh(selfGeo, createUber(detail), this.selfSkeleton);
-    this.heroMirror = createRigidMesh(selfGeo, createUber(detail, { mirror: true }), this.selfSkeleton); this.heroMirror.scale.y = -1; this.heroMirror.renderOrder = -20;
+    this.heroGlow = uniform(1); this.heroRoot = new THREE.Matrix4(); this.heroAt = { x: 0, z: -9, yaw: Math.PI - 0.35 }; this.wake = this.wakeTo = 1; this.wakeGlow = false; this.working = true; this.ear = EYE.clone();
+    const uber = createUber(detail, { glow: this.heroGlow }), uberMirror = createUber(detail, { mirror: true, glow: this.heroGlow }), K = assets.kuma, kumaMirror = createUber(detail, { maps: { color: K.maps.color, orm: K.maps.orm, uvScale: 0.1 }, mirror: true });
+    this.hero = createRigidMesh(selfGeo, uber, this.selfSkeleton);
+    this.heroMirror = createRigidMesh(selfGeo, uberMirror, this.selfSkeleton); this.heroMirror.scale.y = -1; this.heroMirror.renderOrder = -20;
     this.mini = createRigidMesh(selfGeo, createHologram({ opacity: 0.5, lines: 900 }), this.selfSkeleton); this.mini.renderOrder = 28;
     scene.add(this.hero, this.heroMirror); this.cab.add(this.mini);
+    this.heroArms = [-1, 1].map((i) => { // the same KUMA arms the pilot sees, fitted to the full-size robot
+      const real = new PilotArm(i, K.lods[0], armMat, 0.092), far = new PilotArm(i, K.lods[1], kumaMirror, 0.092), pivot = new THREE.Group(), flip = new THREE.Group(); pivot.matrixAutoUpdate = false; far.mesh.renderOrder = -20;
+      pivot.add(real.mesh); flip.scale.y = -1; const under = new THREE.Group(); under.matrixAutoUpdate = false; under.add(far.mesh); flip.add(under); scene.add(pivot, flip); real.high = far.high = 0; return { real, far, pivot, under, flip };
+    });
+    this.hangar = createHangar(scene, { detail, uber, uberMirror, assets });
 
     this.enemy = new Enemy(scene, detail, {
       telegraph: (k, d, side) => this.onTelegraph(k, d, side), impact: (k, side) => this.onImpact(k, side), orb: (p) => this.onOrb(p),
-      step: (p, k) => { this.fx.puff(p, 2, { size: 0.7, speed: 0.9, life: 0.8, color: [0.2, 0.21, 0.22] }); this.audio.play('step', { gain: 0.55 * k, pos: this.rel(p) }); },
-      ko: () => this.onKO(), arrived: () => { this.audio.play('horn', { gain: 0.8, vary: 0.02 }); this.say(this.enemy.o.name, this.enemy.o.tagline, 2.2, '#ff7a2a'); this.fx.ring(_a.copy(this.enemy.pos).setY(0.08).clone(), 8, [1, 0.5, 0.2], 0.7, true); },
-    });
+      step: (p, k) => { this.fx.puff(p, 2, { size: 0.7, speed: 0.9, life: 0.8, color: [0.2, 0.21, 0.22] }); this.fx.splash(p, this.enemy.o.id === 'mark5' ? 1.5 : 1); this.audio.play('step', { gain: 0.55 * k, pos: this.rel(p) }); },
+      ko: () => this.onKO(), arrived: () => { this.audio.play('horn', { gain: 0.8, vary: 0.02 }); if (!this.cinema.active) this.say(this.enemy.o.name, this.enemy.o.tagline, 2.2, '#ff7a2a'); this.fx.ring(_a.copy(this.enemy.pos).setY(0.08).clone(), 8, [1, 0.5, 0.2], 0.7, true); },
+      roar: (p) => this.onRoar(p),
+    }, assets);
 
     // Energy
     this.palmOrbs = [createOrb([0.15, 0.65, 1]), createOrb([0.15, 0.65, 1])];
     this.shots = Array.from({ length: 4 }, () => ({ ...createOrb([0.12, 0.6, 1]), live: false, pos: V(), vel: V(), t: 0 }));
     this.enemyOrb = { ...createOrb([1, 0.25, 0.06]), live: false, pos: V(), vel: V(), t: 0, deflected: false };
-    this.beam = createBeam([1, 0.6, 0.12]); this.tractors = [createBeam([0.2, 0.75, 1], { jag: 0.5 }), createBeam([0.2, 0.75, 1], { jag: 0.5 })];
-    for (const o of [...this.palmOrbs, ...this.shots, this.enemyOrb, this.beam, ...this.tractors]) scene.add(o.mesh);
+    this.vortices = [createVortex([0.2, 0.7, 1]), createVortex([0.2, 0.7, 1]), createVortex([1, 0.3, 0.06], 40)]; // left palm, right palm, enemy
+    this.trails = [...this.shots, this.enemyOrb].map((_, i) => createBeam(i < 4 ? [0.12, 0.6, 1] : [1, 0.25, 0.06], { taper: 0.05 }));
+    this.beam = createOverdrive([1, 0.6, 0.12]); this.tractors = [createBeam([0.2, 0.75, 1], { jag: 0.5 }), createBeam([0.2, 0.75, 1], { jag: 0.5 })];
+    this.energyFx = [...this.palmOrbs, ...this.shots, this.enemyOrb, this.beam, ...this.tractors, ...this.vortices, ...this.trails];
+    for (const o of this.energyFx) scene.add(o.mesh);
     this.fade = createFade(); this.cab.add(this.fade.mesh);
 
     this.buildHud();
-    this.guide = new Guide(this);
+    this.guide = new Guide(this); this.cinema = new Cinema(this); this.scenes = store.get('scenes') !== '0'; this.launched = false; this.boot = 9;
     this.state = 'attract'; this.t = 0; this.timeScale = 1; this.slowFor = 0; this.warm = 0; this.paused = false;
     this.level = 0; this.best = +(store.get('best') || 0); this.score = 0;
     this.hp = PLAYER_MAX_HP; this.energy = ENERGY_MAX; this.overdrive = 0; this.beamT = 0; this.odHold = 0;
@@ -115,25 +132,39 @@ export class Game {
   resetStats() { this.stats = { hits: 0, blocks: 0, parries: 0, dodges: 0, carHits: 0, blastHits: 0, overdrives: 0, maxCombo: 0, time: 0 }; }
 
   enterAttract() {
-    this.go('attract'); this.guide.stop(); this.enemy.hide(); this.threat = null; this.cab.visible = false; this.hero.visible = this.heroMirror.visible = true; this.cars.resetAll();
+    this.conceal();
+    if (this.cinema.active) { this.cinema.done = null; this.cinema.finish(); }
+    this.go('attract'); this.wake = this.wakeTo = 1; this.heroGlow.value = 1; this.working = true; this.boot = 9; this.guide.stop(); this.enemy.hide(); this.threat = null; this.cab.visible = false; this.showHero(true); this.hangar.group.visible = true; this.cars.resetAll();
     this.rig.remove(this.camera); this.scene.add(this.camera); this.audio.setMusic(0); this.fade.k.value = 0; this.paused = false; this.timeScale = 1;
     this.clearAction();
   }
 
   enterPlay() {
-    this.cab.visible = true; this.hero.visible = this.heroMirror.visible = false;
+    this.conceal();
+    this.cab.visible = true; this.showHero(false);
     this.rig.add(this.camera); this.camera.position.set(0, 0, 0); this.camera.quaternion.identity();
     this.warm = 4; this.fade.k.value = 1; this.needCalibrate = true;
     this.hp = PLAYER_MAX_HP; this.energy = ENERGY_MAX; this.overdrive = 0;
-    store.get('guideDone') ? this.toMenu() : this.startGuide();
+    const inside = () => { this.hangar.group.visible = false; this.startBoot(() => (store.get('guideDone') ? this.toMenu() : this.startGuide())); };
+    if (!this.scenes || this.launched) return inside();
+    this.launched = true; this.go('launch'); this.msgT = 0; this.msg.show(false); this.setButtons(null, null, null, null); this.hangar.group.visible = true; this.cinema.play(launchShots(this), inside);
   }
+  /** The cockpit wakes up around the pilot: lamps stutter on, screens sweep open, monitor arms unfold. */
+  startBoot(then) {
+    this.go('boot'); this.boot = 0; this.bootThen = then; this.msgT = 0; this.msg.show(false); this.setButtons(null, null, null, null);
+    const k = this.cockpit; k.power.value = 0; k.screens.value = 0; for (const m of k.monitors) { m.k = 0; m.moving = true; } k.update(0, 0); this.audio.play('boot', { gain: 0.7 });
+  }
+  showHero(on) { this.hero.visible = this.heroMirror.visible = on; for (const a of this.heroArms) a.pivot.visible = a.flip.visible = on; }
 
   recenter() { this.input.calibrate(); this.audio.play('click', { gain: 0.6 }); }
 
   toMenu() {
     this.go('menu'); this.guide.stop(); this.enemy.hide(); this.threat = null; this.combo = 0; this.hp = PLAYER_MAX_HP; this.audio.setMusic(0.16); this.clearAction(); this.cars.resetAll();
-    this.say('ROBO WAR XR', this.best ? `Best score ${this.best.toLocaleString()}` : 'Three machines stand between you and the gate', 9999, '#ffb01c');
-    this.setButtons(['FIGHT', () => { this.level = 0; this.score = 0; this.startFight(); }], ['HAND GUIDE', () => this.startGuide()], null, ['RECENTER', () => this.recenter()]);
+    this.say('ROBO WAR XR', this.best ? `Best score ${this.best.toLocaleString()}` : 'Four machines stand between you and the gate', 9999, '#ffb01c');
+    this.menuButtons();
+  }
+  menuButtons() {
+    this.setButtons(['FIGHT', () => { this.level = 0; this.score = 0; this.startFight(); }], ['HAND GUIDE', () => this.startGuide()], [this.scenes ? 'SCENES ON' : 'SCENES OFF', () => { this.scenes = !this.scenes; store.set('scenes', this.scenes ? '1' : '0'); this.menuButtons(); }], ['RECENTER', () => this.recenter()]);
   }
 
   startGuide() {
@@ -153,9 +184,11 @@ export class Game {
     this.say(`ROUND ${this.level + 1}`, 'Something is coming through the gate', 2.4); this.audio.play('horn', { gain: 0.5, rate: 0.8 }); this.audio.setMusic(0.34); U.portal.value = 2.4;
     this.fx.glow(V(0, GATE.y, GATE.z + 2), 34, [1, 0.45, 0.1], 0.9);
     this.setButtons(null, null, ['PAUSE', () => this.pause()], ['RECENTER', () => this.recenter()]);
+    if (this.scenes) this.cinema.play(entranceShots(this), () => { this.msgT = 0; this.enemy.rest = Math.max(this.enemy.rest, 1.7); });
   }
 
   pause() {
+    if (this.cinema.active) this.cinema.skip();
     if (this.paused || !['fight', 'intro'].includes(this.state)) return;
     this.paused = true; this.say('PAUSED', '', 9999);
     this.setButtons(['RESUME', () => this.resume()], ['QUIT', () => { this.paused = false; this.toMenu(); }], null, ['RECENTER', () => this.recenter()]);
@@ -165,7 +198,7 @@ export class Game {
   onKO() {
     this.slowFor = 1.5; this.audio.play('heavy', { gain: 1, rate: 0.7 }); this.threat = null; this.enemyOrb.live = false; this.enemyOrb.mesh.visible = false;
     if (this.state === 'guide') return;
-    this.go('ko'); this.say('KNOCKOUT', '', 2.6, '#ffb01c');
+    this.go('ko'); this.say('KNOCKOUT', '', 2.6, '#ffb01c'); if (this.scenes) this.cinema.play(finisherShots(this, this.level === OPPONENTS.length - 1), null);
     this.score += fightScore({ hpLeft: this.hp, seconds: this.stats.time, maxCombo: this.stats.maxCombo, parries: this.stats.parries });
   }
   lose() {
@@ -176,13 +209,13 @@ export class Game {
   saveBest() { if (this.score > this.best) { this.best = this.score; store.set('best', String(this.score)); return true; } return false; }
 
   // ------------------------------------------------------------------ helpers
-  rel(p) { return _c.copy(p).sub(EYE); }                       // world -> pilot-relative, for audio
+  rel(p) { return _c.copy(p).sub(this.ear); }                  // world -> listener-relative, for audio
   toWorld(p, out) { return out.copy(p).add(this.cab.position); }
-  canFight() { return !this.paused && (this.state === 'fight' || this.state === 'intro' || this.state === 'ko' || (this.state === 'guide' && this.guide.i > 0)); }
+  canFight() { return !this.paused && !this.cinema.active && (this.state === 'fight' || this.state === 'intro' || this.state === 'ko' || (this.state === 'guide' && this.guide.i > 0)); }
   /** Ends everything in flight before a new state: beam, blasts, orbs, held cars, warnings. The caller resets the cars. */
   clearAction() {
     this.arm.forEach((a) => { a.car = a.aimCar = a.seekCar = null; a.dwell = 0; }); this.beamT = 0; this.odHold = 0; this.beam.hide(); this.tractors.forEach((t) => t.hide());
-    for (const s of [...this.shots, this.enemyOrb]) { s.live = false; s.mesh.visible = false; } this.threat = null; this.slowFor = 0;
+    for (const s of [...this.shots, this.enemyOrb]) { s.live = false; s.mesh.visible = false; } [...this.trails, ...this.vortices].forEach((t) => { t.mesh.visible = false; }); this.threat = null; this.slowFor = 0;
   }
   addCombo() { this.combo++; this.comboT = 2; this.stats.maxCombo = Math.max(this.stats.maxCombo, this.combo); this.stats.hits++; }
   hurtEnemy(dmg, at, force, zone) { const d = this.enemy.damage(dmg, at, force, zone); if (d) this.overdrive = Math.min(OVERDRIVE_MAX, this.overdrive + d * 0.6); return d; }
@@ -195,15 +228,18 @@ export class Game {
     this.ringLabel.set(ATTACKS[kind].label, (c, w, h) => { plate(c, 3, 3, w - 6, h - 6, { fill: 'rgba(20,8,3,.85)', stroke: '#ff7a2a', cut: 14 }); c.fillStyle = '#fff'; fitText(c, ATTACKS[kind].label, FONT, h * 0.62, w * 0.88, '700'); c.fillText(ATTACKS[kind].label, w / 2, h * 0.54); });
   }
 
+  onRoar(p) { this.audio.play('roar', { gain: 0.9, rate: { rivet: 1.15, kraken: 0.95, overlord: 0.85, mark5: 0.62 }[this.enemy.o.id], pos: this.rel(p) }); this.shake = Math.max(this.shake, 0.5); this.fx.ring(p.clone(), 5, [0.6, 0.55, 0.5], 0.5); }
+
   onImpact(kind, side = 0) {
     this.threat = null;
     if (this.state !== 'fight' && this.state !== 'guide') return null;
     const l = this.input.lean, r = resolveIncoming({ attack: kind, baseDamage: this.enemy.o.damage, guard: this.guard, guardAge: this.guardAge, leanX: l.x, duckY: l.y, leanThreshold: TUNING.leanX, duckThreshold: TUNING.duckY });
     const at = _a.set(kind === 'slam' || kind === 'orb' ? 0 : side === 0 ? 0.35 : -0.35, EYE_HEIGHT - 0.05, -1.75).clone();
     if (r.result === 'dodge') { this.stats.dodges++; this.audio.play('whoosh', { gain: 0.9 }); this.say('DODGED', '', 0.7, '#8fe3ff'); this.overdrive = Math.min(OVERDRIVE_MAX, this.overdrive + 5); }
-    else if (r.result === 'parry') { this.stats.parries++; this.audio.play('parry', { gain: 0.9 }); this.cockpit.uParry.value = 1; this.cockpit.uShieldHit.value = 1; this.fx.ring(at, 3, [1, 0.85, 0.4], 0.4); this.fx.spark(at, 34, { color: [1, 0.85, 0.4], speed: 9 }); this.say('PARRY', 'Strike now', 1.1, '#ffd34d'); this.overdrive = Math.min(OVERDRIVE_MAX, this.overdrive + 16); }
-    else if (r.result === 'block') { this.stats.blocks++; this.audio.play('shield', { gain: 0.9 }); this.audio.play('punch', { gain: 0.45, rate: 0.7 }); this.cockpit.uShieldHit.value = 1; this.cockpit.uParry.value = 0; this.fx.spark(at, 18, { color: [0.4, 0.8, 1], speed: 7 }); this.hurtPlayer(r.damage, 0.25); }
-    else { this.audio.play(kind === 'slam' ? 'heavy' : 'punch', { gain: 1, rate: 0.8 }); this.audio.play('clang', { gain: 0.5, rate: 0.7 }); this.fx.glow(at, 1.3, [0.8, 0.36, 0.14], 0.16); this.fx.spark(at, 40, { speed: 8, dir: V(0, 0.2, 0.6) }); this.hurtPlayer(r.damage, 1); }
+    const hx = clamp(0.5 - at.x * 0.5, 0.2, 0.8); this.cockpit.uHitAt.value.set(hx, kind === 'slam' ? 0.75 : 0.5);
+    if (r.result === 'parry') { this.stats.parries++; this.audio.play('parry', { gain: 0.9 }); this.cockpit.uParry.value = 1; this.cockpit.uShieldHit.value = 1; this.fx.burst(at, 0.75, [1, 0.82, 0.36]); this.say('PARRY', 'Strike now', 1.1, '#ffd34d'); this.overdrive = Math.min(OVERDRIVE_MAX, this.overdrive + 16); }
+    else if (r.result === 'block') { this.stats.blocks++; this.audio.play('shield', { gain: 0.9 }); this.audio.play('punch', { gain: 0.45, rate: 0.7 }); this.cockpit.uShieldHit.value = 1; this.cockpit.uParry.value = 0; this.fx.spark(at, 18, { color: [0.4, 0.8, 1], speed: 7 }); this.fx.crackle(at, 0.6, 3); this.fx.flashLight(at, [0.3, 0.7, 1], 5, 0.25); this.hurtPlayer(r.damage, 0.25); }
+    else { this.audio.play(kind === 'slam' ? 'heavy' : 'punch', { gain: 1, rate: 0.8 }); this.audio.play('clang', { gain: 0.5, rate: 0.7 }); this.fx.glow(at, 1.3, [0.8, 0.36, 0.14], 0.16); this.fx.spark(at, 40, { speed: 8, dir: V(0, 0.2, 0.6) }); this.fx.embers(at, 14); this.fx.flashLight(at, [1, 0.5, 0.2], 5, 0.3); this.hurtPlayer(r.damage, 1); }
     return r.result;
   }
   hurtPlayer(d, k) {
@@ -215,37 +251,41 @@ export class Game {
   // ------------------------------------------------------------------ frame
   /** dt: real seconds. The input object has already been updated. */
   update(dt) {
+    if (this.shown) this.conceal();
     this.slowFor = Math.max(0, this.slowFor - dt);
     this.timeScale = this.paused ? 0 : damp(this.timeScale || 0.01, this.slowFor > 0 ? 0.28 : 1, 9, dt);
     const g = dt * this.timeScale; U.time.value += g; this.t += dt;
     U.portal.value = damp(U.portal.value, 1, 1.4, dt);
-    if (this.state === 'attract') { this.updateAttract(dt); this.cars.update(g); this.fx.update(g); this.updateBlobs(); return; }
+    if (this.state === 'attract') { this.updateHero(dt); this.updateAttract(dt); this.cars.update(g); this.fx.update(g); this.updateBlobs(); return; }
 
     if (this.needCalibrate && (this.input.mode === 'desktop' || this.input.head.pos.lengthSq() > 0.0001)) { this.input.calibrate(); this.needCalibrate = false; }
     this.updateArms(dt, g);
     this.flow(dt);
-    if (this.canFight()) this.combat(dt, g); else { this.tractors.forEach((t) => t.hide()); this.palmOrbs.forEach((o) => { o.mesh.visible = false; }); this.guard = false; }
-    if (g > 0) { this.guide.update(g); this.enemy.update(g, { canAttack: this.state === 'fight' && this.lostT < 1.2, playerHoldsCar: this.arm.some((a) => a.car) }); this.cars.update(g); this.fx.update(g); this.updateShots(g); }
-    this.updateHeld(g);
-    this.updateMini();
+    if (this.canFight()) this.combat(dt, g); else { this.tractors.forEach((t) => t.hide()); this.palmOrbs.forEach((o) => { o.mesh.visible = false; }); this.vortices.forEach((v) => { v.mesh.visible = false; }); this.guard = false; }
+    if (g > 0) { this.guide.update(g); this.enemy.update(g, { canAttack: this.state === 'fight' && this.lostT < 1.2, playerHoldsCar: this.arm.some((a) => a.car) }); this.cars.update(g); this.updateShots(g); this.fx.update(g); }
+    this.updateHeld(g); this.updateGlow(g);
+    this.cinema.active ? this.updateHero(dt) : this.updateMini();
     this.updateHud(dt);
     this.updateBlobs();
+    this.cinema.update(dt);
+    if (this.state === 'boot' && this.boot > 1.7) { const f = this.bootThen; this.bootThen = null; f?.(); }
     this.warmup(dt);
   }
 
-  /** First frames in VR: draw every hidden object once behind a black fade, so no shader compiles mid-fight. */
+  /** Compiles every material while the page still shows its loading line, so play starts without a black pause. */
+  async prewarm(compile) {
+    this.reveal(); try { await compile(); } catch (e) { console.warn('Early compile skipped:', e); } // play still works, it only starts slower
+    this.conceal();
+  }
+  /** Shows every object in the scene, wherever the camera points, until conceal(). */
+  reveal() { this.shown = []; this.scene.traverse((o) => { this.shown.push([o, o.visible, o.frustumCulled]); o.visible = true; o.frustumCulled = false; }); }
+  conceal() { for (const [o, v, f] of this.shown || []) { o.visible = v; o.frustumCulled = f; } this.shown = null; }
+  /** The first frames of a session draw everything behind a black fade. This catches what the early compile cannot know, such as the headset's own
+   *  frame format, so nothing compiles mid-fight. Runs last in update(); the next update() puts things back before any game logic. */
   warmup(dt) {
-    if (this.warm > 0) {
-      this.warm--;
-      if (this.warm > 0) {
-        const all = [...this.enemy.models.flatMap((m) => [m.real, m.mir]), ...this.ghosts.map((x) => x.mesh), ...this.palmOrbs.map((x) => x.mesh), ...this.shots.map((x) => x.mesh), this.enemyOrb.mesh, this.beam.mesh, ...this.tractors.map((x) => x.mesh), this.cockpit.shield, this.ring.mesh, this.enemyBar.mesh, this.guideBar.mesh, ...this.panels.map((p) => p.mesh), ...this.buttons.map((b) => b.group)];
-        all.forEach((m) => { m.visible = true; }); this.warmed = all;
-      } else {
-        for (const o of [...this.palmOrbs, ...this.shots, this.enemyOrb, this.beam, ...this.tractors]) o.mesh.visible = false;
-        this.ghosts.forEach((x) => { x.mesh.visible = false; }); this.cockpit.shield.visible = this.ring.mesh.visible = false; this.enemy.apply();
-      }
-    } else this.fade.k.value = Math.max(0, this.fade.k.value - dt * 1.8);
-    this.fade.mesh.visible = this.fade.k.value > 0.003; this.fade.mesh.position.copy(this.input.head.pos);
+    if (this.warm > 0) { this.fade.k.value = 1; if (--this.warm > 0) this.reveal(); }
+    else this.fade.k.value = Math.max(0, this.fade.k.value - dt * (this.cinema.active ? 3.6 : 1.8));
+    this.fade.mesh.visible = this.fade.k.value > 0.003; if (!this.cinema.active) this.fade.mesh.position.copy(this.input.head.pos);
   }
 
   updateArms(dt) {
@@ -272,11 +312,11 @@ export class Game {
 
   flow(dt) {
     const e = this.enemy;
-    if (this.state === 'intro') { if (e.state === 'idle') { this.go('fight'); this.say('FIGHT', '', 1, '#ffb01c'); } }
+    if (this.state === 'intro') { if (e.state === 'idle' && !this.cinema.active) { this.go('fight'); this.say('FIGHT', '', 1, '#ffb01c'); } }
     else if (this.state === 'fight') { if (!this.paused) this.stats.time += dt; }
     else if (this.state === 'ko') {
       if (Math.random() < dt * 7) { this.fx.spark(e.world.chest, 8, { speed: 5 }); this.fx.puff(e.world.chest, 1, { size: 1.1 }); }
-      if (this.t > 2.6 && e.visible) { this.fx.explosion(e.world.chest.clone(), 1.5, 0x6b7075); this.audio.play('explode', { gain: 1, pos: this.rel(e.pos) }); e.hide(); this.alarm = 0.3; }
+      if (this.t > 2.6 && e.visible) { this.fx.explosion(e.world.chest.clone(), e.o.id === 'mark5' ? 2 : 1.5, 0x6b7075); this.fx.embers(e.world.chest, 40, { speed: 5, life: 4, spread: 1.5 }); this.audio.play('explode', { gain: 1, pos: this.rel(e.pos) }); e.hide(); this.alarm = 0.3; }
       if (this.t > 4.2) {
         const last = this.level === OPPONENTS.length - 1, rec = last && this.saveBest();
         this.go('won'); this.audio.setMusic(0.14); this.audio.play('good', { gain: 0.6 });
@@ -325,8 +365,8 @@ export class Game {
       if (r.grabbed && a.aimCar && a.aimCar.state === 'rest' && h.speed < TUNING.grabSpeed) { a.car = a.aimCar; a.car.state = 'held'; a.car.glow = 1; a.grabT = 0; a.from = a.car.pos.clone(); a.fromQ = a.car.quat.clone(); a.aimCar = null; this.audio.play('zap', { gain: 0.6 }); this.audio.play('clang', { gain: 0.3, rate: 0.7, pos: this.rel(a.car.pos) }); }
 
       // Palm blast
-      const o = this.palmOrbs[i], ready = this.energy >= BLAST_COST, ch = ready && this.beamT <= 0 ? h.charge : 0;
-      if (ch > 0.05 && !a.car) { o.mesh.visible = true; o.mesh.position.copy(a.palm); o.mesh.scale.setScalar(0.1 + 0.26 * ch); o.k.value = 0.4 + ch * 0.8; if (ch > 0.12 && !a.chargeSnd) { a.chargeSnd = true; this.audio.play('charge', { gain: 0.3 }); } } else { o.mesh.visible = false; if (h.charge < 0.05) a.chargeSnd = false; }
+      const o = this.palmOrbs[i], vx = this.vortices[i], ready = this.energy >= BLAST_COST, ch = ready && this.beamT <= 0 ? h.charge : 0;
+      if (ch > 0.05 && !a.car) { o.mesh.visible = true; o.mesh.position.copy(a.palm); o.mesh.scale.setScalar(0.08 + 0.2 * ch); o.k.value = 0.4 + ch * 0.8; o.size.value = 0.6 + ch * 1.7; vx.mesh.visible = ch < 1 || h.charge >= 1; vx.mesh.position.copy(a.palm); vx.mesh.scale.setScalar(0.9); vx.k.value = 0.3 + ch * 0.9; if (ch >= 1 && Math.random() < g * 14) this.fx.crackle(a.palm, 0.42, 1, { width: 0.04, life: 0.12 }); if (ch > 0.12 && !a.chargeSnd) { a.chargeSnd = true; this.audio.play('charge', { gain: 0.3 }); } } else { o.mesh.visible = vx.mesh.visible = false; if (h.charge < 0.05) a.chargeSnd = false; }
       if (r.blast && !a.car && this.beamT <= 0) { if (ready) this.fireBlast(i); else this.audio.play('click', { gain: 0.6, rate: 0.6 }); }
     });
     for (const c of this.cars.cars) if (c.state === 'rest') c.glow = damp(c.glow, this.arm.some((a) => a.aimCar === c) ? 1 : 0, 14, dt);
@@ -342,12 +382,12 @@ export class Game {
     const e = this.enemy, blocked = zone === 'guard', dmg = punchDamage(speed, zone, this.combo, blocked, e.stunned), k = clamp(speed / 3, 0.35, 1.25);
     const p = _a.copy(at).add(_b.set(0, 0, -0.35)).clone();
     this.hurtEnemy(dmg, at, blocked ? k * 0.25 : k, zone);
-    if (blocked) { this.audio.play('clang', { gain: 0.8 }); this.fx.spark(p, 14, { color: [0.8, 0.85, 1], speed: 6 }); this.combo = 0; return; }
+    if (blocked) { this.audio.play('clang', { gain: 0.8 }); this.fx.star(p, 1.6, [0.7, 0.85, 1], 0.12); this.fx.spark(p, 18, { color: [0.8, 0.85, 1], speed: 7 }); this.fx.flashLight(p, [0.6, 0.8, 1], 3, 0.14); this.combo = 0; return; }
     this.addCombo(); this.energy = Math.min(ENERGY_MAX, this.energy + 6);
     const big = speed > 2.4 || zone === 'head';
     this.audio.play(big ? 'heavy' : 'punch', { gain: 0.75 + k * 0.25 }); this.audio.play('clang', { gain: 0.35 * k });
-    this.fx.glow(p, 1.3 + 1.7 * k, [1, 0.72, 0.36], 0.16); this.fx.spark(p, Math.round(14 + 26 * k), { speed: 5 + 6 * k, dir: V(0, 0.15, 0.3) });
-    if (big) { this.fx.ring(p, 2.8 * k, [1, 0.7, 0.4], 0.32); this.fx.shatter(p, 3, 0x6f757b, null, 0.5); this.slowFor = Math.max(this.slowFor, 0.05); }
+    this.fx.hit(p, big ? Math.max(k, 0.8) : k * 0.7);
+    if (big) { this.fx.shatter(p, 3, 0x6f757b, null, 0.5); this.slowFor = Math.max(this.slowFor, 0.05); }
   }
 
   fireBlast(i) {
@@ -355,29 +395,29 @@ export class Game {
     this.energy -= BLAST_COST; s.live = true; s.t = 0; s.pos.copy(a.palm);
     const n = this.input.hands[i].normal, d = _a.copy(n).setZ(Math.min(n.z, -0.4)).normalize();
     if (this.enemy.visible) { const to = _b.copy(this.enemy.world.chest).sub(a.palm).normalize(); if (to.dot(d) > 0.55) d.copy(to); }
-    s.vel.copy(d).multiplyScalar(27); this.audio.play('blast', { gain: 0.8 }); this.fx.glow(a.palm, 2.2, [0.3, 0.75, 1], 0.18); this.fx.ring(a.palm, 1.8, [0.3, 0.75, 1], 0.3);
+    s.vel.copy(d).multiplyScalar(27); this.audio.play('blast', { gain: 0.8 }); this.fx.star(a.palm, 1.8, [0.3, 0.75, 1], 0.16); this.fx.ring(a.palm, 2, [0.3, 0.75, 1], 0.3); this.fx.flashLight(a.palm, [0.3, 0.7, 1], 4, 0.25); this.fx.spark(a.palm, 14, { color: [0.4, 0.8, 1], speed: 9, dir: d.clone().multiplyScalar(1.6), spread: 0.5, life: 0.35 });
   }
 
   updateShots(g) {
-    for (const s of this.shots) {
-      if (!s.live) continue;
-      s.t += g; s.pos.addScaledVector(s.vel, g); s.mesh.visible = true; s.mesh.position.copy(s.pos); s.mesh.scale.setScalar(0.42);
+    this.shots.forEach((s, n) => {
+      if (!s.live) return;
+      s.t += g; s.pos.addScaledVector(s.vel, g); s.mesh.visible = true; s.mesh.position.copy(s.pos); s.mesh.scale.setScalar(0.34 + Math.sin(U.time.value * 50) * 0.03); s.size.value = 2.6; this.trails[n].k.value = 1; this.trails[n].set(s.pos, _b.copy(s.vel).multiplyScalar(-Math.min(s.t, 0.11)).add(s.pos), 0.3);
       if (Math.random() < g * 60) this.fx.spark(s.pos, 1, { color: [0.3, 0.75, 1], speed: 1.5, size: 0.03, life: 0.35 });
       const e = this.enemy, z = e.hitTest(s.pos, 0.45);
       if (z) {
         s.live = false; const wasBlocking = e.blocking; this.hurtEnemy(wasBlocking ? 6 : z === 'head' ? 13 : 11, s.pos, 1, z); if (wasBlocking) { e.stun(1.5); this.say('GUARD BREAK', '', 0.9, '#8fe3ff'); }
-        this.stats.blastHits++; this.addCombo(); this.audio.play('punch', { gain: 0.8, rate: 0.8, pos: this.rel(s.pos) }); this.audio.play('zap', { gain: 0.5 }); this.fx.glow(s.pos, 4, [0.35, 0.8, 1], 0.24); this.fx.ring(s.pos, 4, [0.35, 0.8, 1], 0.4); this.fx.spark(s.pos, 34, { color: [0.4, 0.8, 1], speed: 9 });
-      } else if (s.t > 2.2 || s.pos.y < 0.1) { s.live = false; this.fx.glow(s.pos, 2.4, [0.3, 0.7, 1], 0.2); }
-      if (!s.live) s.mesh.visible = false;
-    }
+        this.stats.blastHits++; this.addCombo(); this.audio.play('punch', { gain: 0.8, rate: 0.8, pos: this.rel(s.pos) }); this.audio.play('zap', { gain: 0.5 }); this.fx.burst(s.pos, 1); e.shock = 0.7;
+      } else if (s.t > 2.2 || s.pos.y < 0.1) { s.live = false; this.fx.burst(s.pos, 0.55); if (s.pos.y < 0.4) { this.fx.burn(s.pos, 1.3, 0.4, 8); this.fx.splash(s.pos, 1.4); } }
+      if (!s.live) { s.mesh.visible = false; this.trails[n].hide(); }
+    });
     const o = this.enemyOrb;
     if (o.live) {
-      o.t += g; o.pos.addScaledVector(o.vel, g); o.mesh.visible = true; o.mesh.position.copy(o.pos); o.mesh.scale.setScalar(0.5); o.col.value.set(o.deflected ? 0x2aa0ff : 0xff4012);
+      o.t += g; o.pos.addScaledVector(o.vel, g); o.mesh.visible = true; o.mesh.position.copy(o.pos); o.mesh.scale.setScalar(0.42 + Math.sin(U.time.value * 44) * 0.03); o.size.value = 3.4; o.col.value.set(o.deflected ? 0x2aa0ff : 0xff4012); const tr = this.trails[4]; tr.col.value.copy(o.col.value); tr.k.value = 1; tr.set(o.pos, _b.copy(o.vel).multiplyScalar(-Math.min(o.t, 0.22)).add(o.pos), 0.36);
       if (!o.deflected) {
-        this.arm.forEach((a, i) => { if (!o.deflected && this.input.hands[i].fist && !this.guard && a.vel.z < -1.5 && a.fist.distanceTo(o.pos) < 1.15) { o.deflected = true; o.t = 0; o.vel.subVectors(this.enemy.world.chest, o.pos).normalize().multiplyScalar(24); this.threat = null; this.audio.play('parry', { gain: 0.8 }); this.fx.ring(o.pos, 3, [1, 0.8, 0.4], 0.35); this.say('RETURNED', '', 0.8, '#ffd34d'); } });
+        this.arm.forEach((a, i) => { if (!o.deflected && this.input.hands[i].fist && !this.guard && a.vel.z < -1.5 && a.fist.distanceTo(o.pos) < 1.15) { o.deflected = true; o.t = 0; o.vel.subVectors(this.enemy.world.chest, o.pos).normalize().multiplyScalar(24); this.threat = null; this.audio.play('parry', { gain: 0.8 }); this.fx.burst(o.pos, 0.8, [1, 0.8, 0.4]); this.say('RETURNED', '', 0.8, '#ffd34d'); } });
         if (!o.deflected && o.pos.z > -1.5) { o.live = false; const r = this.onImpact('orb'); if (r === 'hit') this.fx.explosion(o.pos.clone(), 0.5); }
       } else if (this.enemy.hitTest(o.pos, 0.5) || o.t > 2) { if (o.t <= 2) { this.hurtEnemy(15, o.pos, 1.4, 'torso'); this.enemy.stun(1.2); this.addCombo(); this.fx.explosion(o.pos.clone(), 0.7); this.audio.play('explode', { gain: 0.6, pos: this.rel(o.pos) }); } o.live = false; }
-      if (!o.live) o.mesh.visible = false;
+      if (!o.live) { o.mesh.visible = false; this.trails[4].hide(); }
     }
     // Thrown cars
     for (const c of this.cars.cars) {
@@ -416,7 +456,7 @@ export class Game {
       c.pos.lerpVectors(a.from, target, kk); c.pos.y += Math.sin(k * Math.PI) * 0.8; c.quat.slerpQuaternions(a.fromQ, _q, kk);
       c.glow = damp(c.glow, k < 1 ? 1 : 0.12, 8, g);
       const p = this.cars.center(c, _a);
-      if (k < 1) { this.tractors[i].k.value = 1; this.tractors[i].set(a.palm, p, 0.09); if (Math.random() < 0.5) this.fx.spark(p, 1, { color: [0.4, 0.8, 1], speed: 3 }); } else this.tractors[i].hide();
+      if (k < 1) { this.tractors[i].k.value = 1; this.tractors[i].set(a.palm, p, 0.09); if (Math.random() < 0.5) this.fx.spark(p, 1, { color: [0.4, 0.8, 1], speed: 3 }); if (Math.random() < 0.3) this.fx.crackle(p, 1.3, 1); } else this.tractors[i].hide();
       // Swinging a held car into the enemy also counts
       if (a.grabT > 0.7 && -h.velocity.z > 0.9) { const nose = _b.set(0, 0.7, -2).applyQuaternion(c.quat).add(c.pos), z = this.enemy.hitTest(nose, 0.6); if (z) { a.car = null; this.carHit(c, nose.clone(), z); } }
     });
@@ -426,46 +466,92 @@ export class Game {
     this.beamT -= g; const from = _a.addVectors(this.arm[0].palm, this.arm[1].palm).multiplyScalar(0.5).clone(), e = this.enemy, to = e.visible ? e.world.chest.clone() : V(0, 4, -30);
     this.beam.k.value = Math.min(1, this.beamT * 3, (2.3 - this.beamT) * 6); this.beam.set(from, to, 0.34 + Math.sin(U.time.value * 60) * 0.05);
     this.alarm = Math.max(this.alarm, 0.05);
-    if ((this.beamTick -= g) <= 0) { this.beamTick = 0.16; if (e.visible && e.alive) { this.hurtEnemy(3.2, to, 0.5, 'torso'); this.overdrive = 0; } this.fx.spark(to, 10, { speed: 9, color: [1, 0.75, 0.3] }); this.fx.glow(to, 3.4, [1, 0.6, 0.2], 0.2); this.fx.puff(to, 1, { size: 0.9 }); }
+    if ((this.beamTick -= g) <= 0) { this.beamTick = 0.16; if (e.visible && e.alive) { this.hurtEnemy(3.2, to, 0.5, 'torso'); this.overdrive = 0; } this.fx.spark(to, 16, { speed: 11, color: [1, 0.75, 0.3] }); this.fx.star(to, 3, [1, 0.5, 0.14], 0.2); this.fx.fireball(to, 2, { size: 1.5, heat: 1.1, life: 0.6, speed: 4 }); this.fx.embers(to, 5, { speed: 4 }); if (e.visible) { this.fx.crackle(to, 1.4, 2, { color: [1, 0.6, 0.2] }); this.fx.burn(e.pos, 3.2, 0.8, 10); } }
     if (this.beamT <= 0) this.beam.hide();
   }
 
+  /** Things that keep glowing: held energy lights its surroundings, damaged machines smoke, spark and crackle. */
+  updateGlow(g) {
+    const e = this.enemy, P = U.fxPos[1].value, C = U.fxCol[1].value; let power = 0, col = [0.25, 0.65, 1];
+    const use = (p, k, c) => { if (k > power) { power = k; col = c; P.copy(p); } };
+    this.palmOrbs.forEach((o, i) => { if (o.mesh.visible) use(this.arm[i].palm, o.k.value * 1.5, [0.25, 0.65, 1]); }); for (const s of this.shots) if (s.live) use(s.pos, 3, [0.25, 0.65, 1]);
+    if (this.enemyOrb.live) use(this.enemyOrb.pos, 4, this.enemyOrb.deflected ? [0.25, 0.65, 1] : [1, 0.3, 0.08]);
+    if (this.beamT > 0 && e.visible) use(_a.copy(e.world.chest).setZ(e.world.chest.z + 1.6), 6 + Math.random() * 2, [1, 0.5, 0.15]);
+    const v = this.vortices[2], charging = e.visible && e.state === 'windup' && e.attack === 'orb'; v.mesh.visible = charging;
+    if (charging) { _b.addVectors(e.world.hand[0], e.world.hand[1]).multiplyScalar(0.5); v.mesh.position.copy(_b); v.mesh.scale.setScalar(1.5); v.k.value = 1; use(_b, 3, [1, 0.3, 0.08]); if (Math.random() < g * 20) this.fx.arc(e.world.hand[Math.random() < 0.5 ? 0 : 1], _b, { color: [1, 0.35, 0.1], width: 0.07 }); }
+    C.lerp(_a.set(...col).multiplyScalar(power), 1 - Math.exp(-g * 22));
+    if (!e.visible || g <= 0) return;
+    const hurt = 1 - e.hp / e.hpMax, W = e.world, at = () => _a.copy([W.chest, W.head, W.elbow[0], W.elbow[1], W.belly][(Math.random() * 5) | 0]);
+    e.shock = Math.max(0, (e.shock || 0) - g);
+    if ((e.shock > 0 || e.stunned) && Math.random() < g * 22) this.fx.crackle(at(), 0.75, 1, { color: e.shock > 0 ? [0.35, 0.8, 1] : [1, 0.75, 0.35] });
+    if (hurt > 0.45 && Math.random() < g * (hurt - 0.3) * 7) this.fx.puff(at(), 1, { size: 0.8, speed: 0.6, life: 1.8, color: [0.07, 0.07, 0.075] });
+    if (hurt > 0.65 && Math.random() < g * 2.2) { const p = at().clone(); this.fx.spark(p, 10, { speed: 5 }); this.fx.crackle(p, 0.5, 1); this.fx.flashLight(p, [1, 0.65, 0.3], 2.4, 0.12); if (Math.random() < 0.4) this.fx.fireball(p, 1, { size: 0.6, heat: 0.9, life: 0.7, speed: 0.4 }); }
+  }
+
   // ------------------------------------------------------------------ presentation
-  updateMini() {
-    const P = this.selfPose, l = this.input.lean;
+  selfFromPilot() {
+    const P = this.selfPose, l = this.input.lean; P.jaw = 0;
     P.pelvis.set(l.x * 1.2, 2.72 + Math.min(0, l.y) * 2.4, 0); P.torsoRot.set(-0.06, clamp((this.arm[0].wrist.z - this.arm[1].wrist.z) * -0.16, -0.45, 0.45), -l.x * 0.9, 'YXZ'); P.headRot.setFromQuaternion(this.input.head.quat, 'YXZ');
     this.arm.forEach((a, i) => { P.hands[i].copy(a.wrist); P.hands[i].y += 4.55; P.hands[i].z = P.hands[i].z * 0.85 + 0.4; P.handDir[i].copy(this.input.hands[i].fingers); });
     P.feet[0].pos.set(-0.78, 0, 0); P.feet[1].pos.set(0.78, 0, 0);
+  }
+  updateMini() {
+    this.selfFromPilot(); const P = this.selfPose;
     this.selfPoser.solve(P); this.selfPoser.write(this.selfSkeleton, _m.makeScale(0.032, 0.032, 0.032).setPosition(0.53, -0.4, -0.47));
   }
 
-  updateAttract(dt) {
-    const t = U.time.value, P = this.selfPose;
-    P.pelvis.set(Math.sin(t * 0.7) * 0.05, 2.68 + Math.sin(t * 1.4) * 0.035, 0); P.torsoRot.set(-0.05, Math.sin(t * 0.5) * 0.14, 0, 'YXZ'); P.headRot.set(-0.02, Math.sin(t * 0.37) * 0.35, 0, 'YXZ');
-    P.hands[0].set(-0.95, 3.75 + Math.sin(t * 1.4) * 0.05, -1.25); P.hands[1].set(0.7, 4.15 + Math.sin(t * 1.4 + 1) * 0.05, -1.35); P.handDir[0].set(0.25, 0.3, -1).normalize(); P.handDir[1].set(-0.25, 0.75, -0.8).normalize();
-    P.feet[0].pos.set(-0.85, 0, -0.35); P.feet[1].pos.set(0.85, 0, 0.3);
-    this.selfPoser.solve(P); this.selfPoser.write(this.selfSkeleton, _m.makeRotationY(Math.PI - 0.35).setPosition(0, 0, -9));
-    const a = Math.sin(t * 0.11) * 0.38, wide = this.camera.aspect > 1.15; const R = wide ? 8.2 : 11.5;
-    this.camera.position.set(Math.sin(a) * R + (wide ? -1.2 : 0), 1.7 + Math.sin(t * 0.17) * 0.35, -9 + Math.cos(a) * R);
-    this.camera.lookAt(wide ? -2.5 : 0, wide ? 3.35 : 2.4, -9);
+  /** The full-size robot: parked under the gantry before the fight, or copying the pilot in fight cinematics. */
+  updateHero(dt) {
+    const t = U.time.value, P = this.selfPose, parked = this.state === 'attract' || this.state === 'launch';
+    if (parked) {
+      this.wake = damp(this.wake, this.wakeTo, 3.2, dt); const w = this.wake, L = THREE.MathUtils.lerp, A = this.heroAt;
+      if (this.wakeGlow) { this.heroGlow.value = this.heroGlow.value < 0.85 && Math.random() < 0.35 ? Math.random() * 0.6 : damp(this.heroGlow.value, 1.25, 4, dt); if (this.heroGlow.value > 1.2) this.wakeGlow = false; }
+      P.pelvis.set(Math.sin(t * 0.7) * 0.05 * w, L(2.42, 2.68, w) + Math.sin(t * 1.4) * 0.035 * w, 0); P.torsoRot.set(L(-0.42, -0.05, w), Math.sin(t * 0.5) * 0.14 * w, 0, 'YXZ'); P.headRot.set(L(-0.75, -0.02, w), Math.sin(t * 0.37) * 0.35 * w, 0, 'YXZ');
+      const rest = [V(-1.35, 2.1, -0.75), V(1.35, 2.1, -0.75)], up = [V(-0.95, 3.75 + Math.sin(t * 1.4) * 0.05, -1.25), V(0.7, 4.15 + Math.sin(t * 1.4 + 1) * 0.05, -1.35)]; for (let i = 0; i < 2; i++) P.hands[i].lerpVectors(rest[i], up[i], w);
+      P.handDir[0].set(0.25, L(-1, 0.3, w), -1).normalize(); P.handDir[1].set(-0.25, L(-1, 0.75, w), -0.8).normalize(); P.feet[0].pos.set(-0.85, 0, -0.35); P.feet[1].pos.set(0.85, 0, 0.3);
+      this.heroRoot.makeRotationY(A.yaw).setPosition(A.x, 0, A.z);
+      if (this.hangar.group.visible) { this.hangar.place(A.x, A.z, A.yaw); this.hangar.update(dt, this.working, this.fx, (p) => { if (this.state === 'launch' && Math.random() < 0.12) this.audio.play('zap', { gain: 0.12, rate: 1.7, pos: this.rel(p) }); }); }
+    } else {
+      this.selfFromPilot(); this.heroRoot.identity();
+      if (this.state === 'won') { const k = clamp((this.t - 0.3) / 0.7, 0, 1), e = k * k * (3 - 2 * k); P.hands[1].lerp(_a.set(1.15, 6.7, -0.5), e); P.handDir[1].lerp(_b.set(0.05, 1, -0.1), e).normalize(); P.torsoRot.y += 0.12 * e; P.headRot.x += 0.16 * e; } // fist to the sky
+    }
+    this.selfPoser.solve(P); this.selfPoser.write(this.selfSkeleton, this.heroRoot);
+    this.heroArms.forEach((a, i) => { // KUMA arms take over from the hologram's simple ones
+      const B = this.selfSkeleton.bones; B[BONE.UARM[i]].matrixWorld.copy(GONE); B[BONE.FARM[i]].matrixWorld.copy(GONE);
+      _q.setFromUnitVectors(FWD, _a.copy(P.handDir[i]).normalize()); const J = this.selfPoser.joints, hand = _b.copy(P.hands[i]).addScaledVector(_a, -0.12);
+      for (const x of [a.real, a.far]) x.update(J.shoulder[i], hand, _q); for (const x of [a.pivot, a.under]) { x.matrix.copy(this.heroRoot); x.matrixWorldNeedsUpdate = true; }
+    });
+  }
+
+  updateAttract() {
+    const t = U.time.value, A = this.heroAt, cam = this.camera, wide = cam.aspect > 1.15, still = this.cinema.still, shot = still ? 0 : Math.floor(this.t / 11) % 3, k = still ? 0.4 : (this.t % 11) / 11;
+    // Three slow angles, cut together. The robot stays right of the text on wide screens and above it on tall ones.
+    const H = _b.copy(this.selfPoser.joints.head).applyMatrix4(this.heroRoot);
+    if (shot === 0) { const a = -0.28 + k * 0.5, R = wide ? 9.2 : 12; cam.position.set(A.x + Math.sin(a) * R, 1.5 + k * 0.5, A.z + Math.cos(a) * R); cam.lookAt(A.x, wide ? 4.1 : 3.0, A.z); }
+    else if (shot === 1) { cam.position.set(H.x + 1.7 - k * 0.5, H.y - 0.5 + k * 0.25, H.z + (wide ? 3.7 : 5) - k * 0.5); cam.lookAt(H.x, H.y - (wide ? 0.1 : 1), H.z); }
+    else { cam.position.set(A.x - 1.5 + k * 1.3, 0.75, A.z + 5.4); cam.lookAt(A.x, wide ? 4.6 : 3.4, A.z); }
+    if (wide) cam.rotateY(0.3); cam.rotateZ(Math.sin(t * 0.23) * 0.006);
   }
 
   updateBlobs() {
-    const w = this.world, e = this.enemy;
+    const w = this.world, e = this.enemy, parked = this.state === 'attract' || this.state === 'launch';
     if (e.visible) { e.feet.forEach((f, i) => w.setBlob(i, f.x, f.z, 1.5, 2, 0)); w.setBlob(2, e.pos.x, e.pos.z, 4.4, 3.8, 0); }
-    else if (this.state === 'attract') { w.setBlob(0, -0.8, -9, 1.6, 2.2, 0); w.setBlob(1, 0.8, -9, 1.6, 2.2, 0); w.setBlob(2, 0, -9, 4.6, 4, 0); } else for (let i = 0; i < 3; i++) w.setBlob(i, 0, -500, 0.01, 0.01);
+    else if (parked) { w.setBlob(0, -0.8, -9, 1.6, 2.2, 0); w.setBlob(1, 0.8, -9, 1.6, 2.2, 0); w.setBlob(2, 0, -9, 4.6, 4, 0); } else for (let i = 0; i < 3; i++) w.setBlob(i, 0, -500, 0.01, 0.01);
     this.cars.cars.forEach((c, i) => { const k = c.scale * clamp(1 - c.pos.y / 7, 0, 1); _a.set(0, 0, -1).applyQuaternion(c.quat); w.setBlob(3 + i, c.pos.x, c.pos.z, 2.9 * k + 0.001, 5.7 * k + 0.001, Math.atan2(-_a.x, -_a.z)); });
-    w.setBlob(12, 0, 0, this.state === 'attract' ? 0.01 : 6, this.state === 'attract' ? 0.01 : 5); w.flushBlobs();
+    w.setBlob(12, 0, 0, parked ? 0.01 : 6, parked ? 0.01 : 5); w.flushBlobs();
   }
 
   updateHud(dt) {
     const k = this.cockpit, e = this.enemy, inp = this.input;
     this.alarm = Math.max(0, this.alarm - dt * 2.2); this.shake = Math.max(0, this.shake - dt * 3);
     const low = this.hp < 30 && this.state === 'fight' ? 0.16 + Math.sin(this.t * 7) * 0.1 : 0;
-    k.alarm.value = Math.max(this.alarm, low); k.power.value = damp(k.power.value, this.state === 'lost' ? 0.12 : 1, 5, dt);
-    k.hull.position.set((Math.random() - 0.5) * 0.012, (Math.random() - 0.5) * 0.012, 0).multiplyScalar(this.shake); // the cab rattles, the view never does
+    k.alarm.value = Math.max(this.alarm, low); if (!this.cinema.active) this.boot += dt; const bt = this.boot, start = bt < 0.4 ? 0 : bt < 1.1 ? (Math.sin(bt * 47) + Math.sin(bt * 71) > 0.2 ? 0.75 : 0.08) : 1;
+    k.power.value = bt < 1.1 ? start : damp(k.power.value, this.state === 'lost' ? 0.12 : 1, 5, dt); k.screens.value = clamp((bt - 0.75) / 0.8, 0, 1) * (this.state === 'lost' ? 0.8 : 1);
+    k.shaker.position.set((Math.random() - 0.5) * 0.012, (Math.random() - 0.5) * 0.012, 0).multiplyScalar(this.shake); // the cab rattles, the view never does
     k.uHull.value = damp(k.uHull.value, this.hp / PLAYER_MAX_HP, 8, dt); k.uEnergy.value = damp(k.uEnergy.value, this.energy / ENERGY_MAX, 8, dt); k.uOver.value = damp(k.uOver.value, this.overdrive / OVERDRIVE_MAX, 8, dt);
     k.uShield.value = damp(k.uShield.value, this.guard ? 1 : 0, 16, dt); k.shield.visible = k.uShield.value > 0.02; k.uShieldHit.value = Math.max(0, k.uShieldHit.value - dt * 3.4); if (k.uShieldHit.value === 0) k.uParry.value = 0;
+
+    this.updateScreens(dt);
 
     const fight = ['fight', 'ko', 'lost'].includes(this.state) || (this.state === 'intro' && e.state !== 'enter');
     this.enemyName.show(fight); this.enemyBar.mesh.visible = fight; this.enemyBar.set(e.hp / e.hpMax, dt);
@@ -475,7 +561,7 @@ export class Game {
     });
 
     if ((this.msgT -= dt) <= 0) this.msg.show(false);
-    if (this.lostT > 0.9 && (this.state !== 'guide' || this.guide.i > 0 || this.lostT > 2)) this.say(inp.mode === 'xr' && !inp.handSourceSeen && !inp.controllersInUse ? 'SHOW YOUR HANDS' : 'HANDS OUT OF VIEW', inp.handSourceSeen ? 'Hold them in front of the headset' : 'Put the controllers down and turn on hand tracking', 0.3, '#ff9a3a');
+    if (this.lostT > 0.9 && !this.cinema.active && (this.state !== 'guide' || this.guide.i > 0 || this.lostT > 2)) this.say(inp.mode === 'xr' && !inp.handSourceSeen && !inp.controllersInUse ? 'SHOW YOUR HANDS' : 'HANDS OUT OF VIEW', inp.handSourceSeen ? 'Hold them in front of the headset' : 'Put the controllers down and turn on hand tracking', 0.3, '#ff9a3a');
 
     // Combo
     const cb = this.combo >= 2 && this.canFight(); this.comboPanel.show(cb);
@@ -517,6 +603,19 @@ export class Game {
     const tips = inp.hands.map((h) => (h.tracked && !h.fist && inp.mode === 'xr' ? h.pos[9] : null)), poke = inp.hands.map((h, i) => (tips[i] && h.pointing ? tips[i] : null));
     this.buttons.forEach((b, i) => b.update(i < 2 ? tips : poke, dt));
     for (const p of this.panels) p.update(dt);
+  }
+
+  /** Radar, target analysis and system bars. They show the real state of the fight, nothing is faked. */
+  updateScreens(dt) {
+    const k = this.cockpit, e = this.enemy, on = e.visible, th = this.threat;
+    k.put(0, on ? e.pos.x : 0, on ? e.pos.z : 99, 1); this.cars.cars.forEach((c, i) => { if (i < 9) k.put(i + 1, c.pos.x, c.scale > 0.5 ? c.pos.z : 99, 0); });
+    k.uThreat.value = damp(k.uThreat.value, this.alarm > 0.1 || this.hp < 30 ? 1 : 0, 8, dt); k.uLoad.value = damp(k.uLoad.value, this.beamT > 0 ? 1 : 0.25 + this.input.hands.reduce((a, h) => a + h.charge * 0.3, 0), 6, dt);
+    k.uTarget.value = damp(k.uTarget.value, on ? e.hp / e.hpMax : 0, 8, dt); k.uWind.value = damp(k.uWind.value, th ? clamp(th.t / th.dur, 0.15, 1) : 0, 10, dt); k.uCrack.value = clamp((70 - this.hp) / 70, 0, 1) * 0.98;
+    const S = k.sys.array, v = [clamp(this.arm[0].vel.length() / 9, 0.06, 1), clamp(this.arm[1].vel.length() / 9, 0.06, 1), this.energy / ENERGY_MAX, this.guard ? 1 : 0.12, this.overdrive / OVERDRIVE_MAX, this.input.hands.filter((h) => h.tracked).length / 2];
+    for (let i = 0; i < 6; i++) S[i] = damp(S[i], v[i], 9, dt);
+    k.status(...(this.state === 'lost' ? ['OFFLINE', '#ff4a2a'] : this.beamT > 0 ? ['OVERDRIVE', '#ffd34d'] : this.hp < 30 ? ['CRITICAL', '#ff4a2a'] : this.guard ? ['GUARD UP', '#5fe0ff'] : this.state === 'fight' ? ['COMBAT', '#ffb01c'] : this.state === 'guide' ? ['TRAINING', '#5fe0ff'] : this.state === 'boot' ? ['STARTING', '#ffb01c'] : ['READY', '#5fe0ff']));
+    const note = { enter: ['CLOSING', '#ffb01c'], taunt: ['CLOSING', '#ffb01c'], windup: ['ATTACK', '#ff4a2a'], strike: ['ATTACK', '#ff4a2a'], block: ['BLOCKING', '#8fe3ff'], stunned: ['STUNNED', '#5fff9a'], ko: ['DOWN', '#8fa3b0'] }[e.state] || ['TRACKING', '#cfe6f2'];
+    on ? k.target(e.o.name, ...note) : k.target('NO CONTACT', '', '#8fa3b0'); k.update(dt, this.boot > 0.8 ? 1 : 0);
   }
 
   /** Desktop shortcut for the cockpit buttons. */

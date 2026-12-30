@@ -22,6 +22,11 @@ export const OPPONENTS = [
     windup: 0.72, rest: [0.8, 1.5], blockChance: 0.42, damage: 13, comboMax: 3,
     attacks: { jabL: 3, jabR: 3, hookL: 2.4, hookR: 2.4, slam: 2, orb: 2.4 },
   },
+  {
+    id: 'mark5', name: 'MARK 5', tagline: 'Siege walker', hp: 520, poise: 58,
+    windup: 0.7, rest: [0.75, 1.4], blockChance: 0.34, damage: 15, comboMax: 3,
+    attacks: { jabL: 2, jabR: 2, hookL: 3, hookR: 3, slam: 3, orb: 2 },
+  },
 ];
 
 /** What beats each enemy attack, and how hard it hits relative to the opponent's base damage. */

@@ -56,8 +56,8 @@ export function fight(robo, level, style, maxSecs = 200) {
       d.keys.add(key); go(T.dur - T.t + 0.25); d.keys.clear(); go(0.1); continue;
     }
     if (style === 'skilled' && g.overdrive >= 100) { d.keys.add('KeyR'); go(1.2, () => g.beamT > 0); d.keys.clear(); go(1); continue; }
-    if (style === 'skilled' && g.enemy.pos.z < -6.5 && g.energy >= 30) { d.keys.add('KeyE'); go(0.7); d.keys.clear(); d.push[1] = 0; go(0.3); continue; }
-    if (g.enemy.pos.z > -5.6) { const i = (side ^= 1); d.aim.set(0, side ? 0.24 : 0.1); d.punch[i] = 0; } go(style === 'masher' ? 0.5 : 0.45);
+    if (style === 'skilled' && g.enemy.pos.z < -g.enemy.melee - 2 && g.energy >= 30) { d.keys.add('KeyE'); go(0.7); d.keys.clear(); d.push[1] = 0; go(0.3); continue; }
+    if (g.enemy.pos.z > -g.enemy.melee - 1.1) { const i = (side ^= 1); d.aim.set(0, side ? 0.24 : 0.1); d.punch[i] = 0; } go(style === 'masher' ? 0.5 : 0.45);
   }
   const r = { level, style, result: g.state, secs: Math.round(secs), hp: Math.round(g.hp), enemyHp: Math.round(g.enemy.hp), ...g.stats, seen, bad };
   delete r.time; d.keys.clear();
@@ -69,7 +69,7 @@ export function fight(robo, level, style, maxSecs = 200) {
 export function scenarios(robo) {
   const { g, d, adv, hold, act } = driver(robo), out = [], e = g.enemy;
   const begin = (lv = 1) => { d.keys.clear(); g.paused = false; g.toMenu(); adv(0.2); g.level = lv; g.startFight(); adv(14, () => g.state === 'fight'); };
-  const calm = () => { d.keys.clear(); g.hp = 100; e.hp = e.hpMax; e.to('idle'); e.rest = 99; e.ranged = false; e.wantDist = 4.5; g.threat = null; g.enemyOrb.live = false; adv(1.2); e.rest = 99; e.to('idle'); };
+  const calm = () => { d.keys.clear(); g.hp = 100; e.hp = e.hpMax; e.to('idle'); e.rest = 99; e.ranged = false; e.wantDist = e.melee; g.threat = null; g.enemyOrb.live = false; adv(1.2); e.rest = 99; e.to('idle'); };
   begin();
   const orig = g.onImpact.bind(g); let last = null; g.onImpact = (k, s) => (last = orig(k, s));
   e.o = { ...e.o, comboMax: 1 };
@@ -83,21 +83,21 @@ export function scenarios(robo) {
     }
     out.push(`${kind}: ${row.join('  ')}`);
   }
-  calm(); e.wantDist = 8; e.startAttack('orb'); e.combo = 9; let hp = e.hp; adv(4, () => g.enemyOrb.live && g.enemyOrb.pos.z > -3.6); d.aim.set(0, -0.05); d.punch[1] = 0; adv(1.6); out.push(`orb punched back: deflected ${g.enemyOrb.deflected}, enemy -${(hp - e.hp).toFixed(1)}`);
+  calm(); e.wantDist = e.far; e.startAttack('orb'); e.combo = 9; let hp = e.hp; adv(4, () => g.enemyOrb.live && g.enemyOrb.pos.z > -3.6); d.aim.set(0, -0.05); d.punch[1] = 0; adv(1.6); out.push(`orb punched back: deflected ${g.enemyOrb.deflected}, enemy -${(hp - e.hp).toFixed(1)}`);
   calm(); e.startBlock(3); adv(0.5); hp = e.hp; act.punch(0); out.push(`punch into block: enemy -${(hp - e.hp).toFixed(1)} combo ${g.combo}`);
   calm(); e.startBlock(4); adv(0.3); g.energy = 100; hp = e.hp; act.blast(1); out.push(`blast into block: enemy -${(hp - e.hp).toFixed(1)} state ${e.state}`);
   calm(); hp = e.hp; act.punch(1, 0, 0.42); out.push(`high punch: enemy -${(hp - e.hp).toFixed(1)}`);
   calm(); g.pause(); const t0 = g.stats.time, z = e.pos.z; adv(1); out.push(`paused: time moved ${(g.stats.time - t0).toFixed(2)}, enemy moved ${Math.abs(e.pos.z - z).toFixed(3)}`); adv(0.6); g.pressButton(0); adv(0.5); out.push(`resume button: paused ${g.paused}, state ${g.state}`);
   g.pressButton(2); adv(0.6); out.push(`pause button: paused ${g.paused}`); adv(0.6); g.pressButton(1); adv(0.5); out.push(`quit button: ${g.state}, enemy ${e.state}`);
   begin(0); g.hp = 1; e.rest = 0; adv(12, () => g.state === 'lost'); out.push(`last hit: ${g.state}`); adv(1); g.pressButton(0); adv(14, () => g.state === 'fight'); out.push(`rematch: ${g.state} hp ${g.hp} enemy ${e.o.name} ${e.hp}`);
-  begin(2); e.hp = 1; act.punch(0); act.punch(1); adv(7, () => g.state === 'won'); out.push(`final win: ${g.state} score ${g.score} best ${g.best} button ${g.btnA.label ?? ''}`);
+  begin(3); e.hp = 1; act.punch(0); act.punch(1); adv(14, () => g.state === 'won'); out.push(`final win: ${g.state} score ${g.score} best ${g.best} button ${g.btnA.label ?? ''}`);
   g.onImpact = orig; return out;
 }
 
 /** Which zone a straight punch hits for a range of mouse heights. */
 export function zones(robo) {
   const { g, d, adv, act } = driver(robo), e = g.enemy, res = []; let z = null; const op = g.punch.bind(g); g.punch = (i, zone, at, s) => { z = zone; op(i, zone, at, s); };
-  for (const lv of [0, 1, 2]) {
+  for (const lv of [0, 1, 2, 3]) {
     d.keys.clear(); g.toMenu(); adv(0.3); g.level = lv; g.startFight(); adv(14, () => g.state === 'fight'); e.o = { ...e.o, blockChance: 0 }; const row = [];
     for (let y = -0.4; y <= 0.5; y += 0.06) { g.hp = 100; e.hp = e.hpMax; e.to('idle'); e.rest = 99; d.aim.set(0, y); adv(1); z = null; act.punch(1, 0, y); row.push(y.toFixed(2) + ':' + (z || '-')); }
     res.push(`${e.o.name} ${row.join(' ')}`);

@@ -6,20 +6,16 @@ import {
 } from 'three/tsl';
 import { Builder, PATTERN as P, cyl } from './builder.js';
 import { rng } from './textures.js';
-import { U } from './materials.js';
+import { U, fxLight } from './materials.js';
 
 export const SUN_DIR = new THREE.Vector3(-0.45, 0.62, -0.64).normalize();
 export const GATE = { z: -44, y: 7.4, r: 5.6 };
 const FOG = new THREE.Color(0.25, 0.3, 0.345);
 
-function shipyardGeometry() {
-  const b = new Builder(), r = rng(7);
-  const steelY = { color: 0xc07a10, rough: 0.55, metal: 0.35 }, steelD = { color: 0x23272c, rough: 0.6, metal: 0.5 }, conc = { color: 0x5c6063, rough: 0.9, metal: 0 };
-  const rust = { color: 0x6d3a22, rough: 0.85, metal: 0.2 }, lamp = { color: 0xeaf4ff, emissive: 1.6 }, orange = { color: 0xff7a18, emissive: 0.8 };
-
-  // Containers
+/** Returns a function that adds one shipping container in a random paint colour. */
+function containers(b, r) {
   const cc = [0x7a2a1c, 0x1f4f6b, 0x9a6a16, 0x2f5d3f, 0x6a6f73, 0x8a3b14, 0x23364f];
-  const container = (x, y, z, yaw) => {
+  return (x, y, z, yaw) => {
     const c = cc[(r() * cc.length) | 0];
     b.group([x, y + 1.3, z], [0, yaw, 0], [1, 1, 1], () => {
       b.box([2.44, 2.5, 6.06], [0, 0, 0], { color: c, rough: 0.6, metal: 0.25, pattern: P.CORRUGATED, bevel: 0.03 });
@@ -27,6 +23,35 @@ function shipyardGeometry() {
       for (const sy of [-1, 1]) for (const sx of [-1, 1]) b.box([0.14, 0.14, 6.1], [sx * 1.18, sy * 1.24, 0], { color: c, rough: 0.6, metal: 0.3, bevel: 0 });
     });
   };
+}
+/** A floodlight mast. s: which side of the yard it stands on; the lamps face the middle. */
+const mast = (b, x, z, s) => {
+  const steel = { color: 0x23272c, rough: 0.6, metal: 0.5 };
+  b.beam([x, 0, z], [x, 9.6, z], 0.22, steel); b.box([0.8, 0.7, 0.8], [x, 0.35, z], { color: 0x5c6063, rough: 0.9, metal: 0, pattern: P.HAZARD }); b.box([0.2, 1.1, 2.3], [x - s * 0.15, 9.8, z], steel);
+  for (let i = 0; i < 4; i++) b.box([0.12, 0.42, 0.42], [x - s * 0.3, 9.55 + (i % 2) * 0.52, z - 0.75 + ((i / 2) | 0) * 1.0 + (i % 2) * 0.24], { color: 0xeaf4ff, emissive: 1.6 });
+};
+/** The half of the yard behind the pilot. Only cinematics look this way, so it is its own mesh and gets culled in play. */
+function rearYardGeometry() {
+  const b = new Builder(), r = rng(23), container = containers(b, r), wall = { color: 0x363d43, rough: 0.85, metal: 0.2, pattern: P.CORRUGATED }, yellow = { color: 0xc07a10, rough: 0.55, metal: 0.35 };
+  for (const s of [-1, 1]) {
+    for (let i = 0; i < 5; i++) { const h = 1 + ((r() * 3.2) | 0); for (let k = 0; k < h; k++) container(s * (18.5 + r() * 0.3), k * 2.62, 3.4 + i * 6.6, r() * 0.04); }
+    b.box([9, 9, 46], [s * 34, 4.5, 27], wall); mast(b, s * 12.2, 13, s);
+    for (let i = 0; i < 4; i++) { const h = 1 + ((r() * 2.6) | 0); for (let k = 0; k < h; k++) container(s * (4.2 + i * 3.1), k * 2.62, 33 + r() * 0.8, r() * 0.05); }
+  }
+  // Dry-dock hall across the far end, with its big door standing open a crack
+  b.box([54, 15, 14], [0, 7.5, 50], wall); b.box([56, 1.1, 15], [0, 15.3, 50], { color: 0x23272c, rough: 0.6, metal: 0.4 }); b.box([44, 1.5, 0.2], [0, 12.4, 42.9], { color: 0xffc36a, emissive: 0.28, pattern: P.WINDOWS });
+  for (const s of [-1, 1]) { b.box([6.4, 10.4, 0.5], [s * 3.6, 5.2, 42.7], { color: 0x6a2a18, rough: 0.7, metal: 0.25, pattern: P.CORRUGATED }); b.box([0.7, 11.4, 0.9], [s * 7.3, 5.7, 42.6], { ...yellow, pattern: P.HAZARD }); }
+  b.box([0.6, 10.2, 0.2], [0, 5.1, 42.9], { color: 0xffd9a0, emissive: 1.1 }); b.box([15.4, 0.8, 0.9], [0, 11.3, 42.6], { ...yellow, pattern: P.HAZARD });
+  for (let i = 0; i < 12; i++) { const a = Math.PI * (0.03 + (i / 11) * 0.94), R = 118 + r() * 24, h = 8 + r() * 12; b.add(new THREE.ConeGeometry(22 + r() * 12, h, 6, 1), { color: 0x1a2622, rough: 1, metal: 0, pos: [Math.cos(a) * R, h / 2 - 1, Math.sin(a) * R] }); }
+  return b;
+}
+
+function shipyardGeometry() {
+  const b = new Builder(), r = rng(7);
+  const steelY = { color: 0xc07a10, rough: 0.55, metal: 0.35 }, steelD = { color: 0x23272c, rough: 0.6, metal: 0.5 }, conc = { color: 0x5c6063, rough: 0.9, metal: 0 };
+  const rust = { color: 0x6d3a22, rough: 0.85, metal: 0.2 }, orange = { color: 0xff7a18, emissive: 0.8 };
+
+  const container = containers(b, r);
   for (const s of [-1, 1]) {
     for (let i = 0; i < 6; i++) { const h = 1 + ((r() * 3.4) | 0); for (let k = 0; k < h; k++) container(s * (18.5 + r() * 0.3), k * 2.62, -4 - i * 6.6, r() * 0.04); }
     for (let i = 0; i < 5; i++) { const h = 1 + ((r() * 4.2) | 0); for (let k = 0; k < h; k++) container(s * (23 + r() * 0.3), k * 2.62, -9 - i * 6.6, 0); }
@@ -93,12 +118,7 @@ function shipyardGeometry() {
   for (let i = 0; i < 20; i++) { const a = -Math.PI * 0.98 + (i / 19) * Math.PI * 0.96, R = 118 + r() * 24, h = 8 + r() * 12; b.add(new THREE.ConeGeometry(22 + r() * 12, h, 6, 1), { color: 0x1a2622, rough: 1, metal: 0, pos: [Math.cos(a) * R, h / 2 - 1, Math.sin(a) * R] }); }
 
   // Light masts, barriers, drums, tyres, crates
-  for (const [x, z] of [[-12.2, -6], [12.2, -6], [-12.2, -21], [12.2, -21]]) {
-    const s = Math.sign(x);
-    b.beam([x, 0, z], [x, 9.6, z], 0.22, steelD); b.box([0.8, 0.7, 0.8], [x, 0.35, z], { ...conc, pattern: P.HAZARD });
-    b.box([0.2, 1.1, 2.3], [x - s * 0.15, 9.8, z], steelD);
-    for (let i = 0; i < 4; i++) b.box([0.12, 0.42, 0.42], [x - s * 0.3, 9.55 + (i % 2) * 0.52, z - 0.75 + ((i / 2) | 0) * 1.0 + (i % 2) * 0.24], lamp);
-  }
+  for (const [x, z] of [[-12.2, -6], [12.2, -6], [-12.2, -21], [12.2, -21]]) mast(b, x, z, Math.sign(x));
   for (const s of [-1, 1]) for (let i = 0; i < 9; i++) b.box([0.62, 0.95, 2.5], [s * 13.6, 0.47, 1 - i * 2.75], { ...(i % 3 === 0 ? { ...steelY, pattern: P.HAZARD } : conc), top: [0.45, 1, 0, 0], bevel: 0.05 });
   for (let i = 0; i < 16; i++) { const s = i % 2 ? 1 : -1; b.add(cyl(0.3, 0.9, 12), { color: [0x9a2417, 0x1d4a78, 0xb37a12][i % 3], rough: 0.5, metal: 0.3, pos: [s * (11.4 + r() * 1.6), 0.45, -14 - r() * 12] }); }
   for (let i = 0; i < 8; i++) { const s = i % 2 ? 1 : -1; b.box([1.2, 1.1, 1.2], [s * (11 + r() * 2), 0.55, -27 - r() * 8], { color: 0x5b4a33, rough: 0.9, metal: 0, pattern: P.PANEL, rot: [0, r(), 0] }); }
@@ -134,9 +154,7 @@ export function createWorld(scene, { detail, asphalt, sky, env, uber, uberMirror
   dome.renderOrder = -30; dome.frustumCulled = false; root.add(dome);
 
   const yard = shipyardGeometry(), geo = yard.build();
-  const real = new THREE.Mesh(geo, uber), mir = new THREE.Mesh(geo, uberMirror);
-  mir.scale.y = -1; mir.renderOrder = -20;
-  root.add(real, mir);
+  for (const g of [geo, rearYardGeometry().build()]) { const mir = new THREE.Mesh(g, uberMirror); mir.scale.y = -1; mir.renderOrder = -20; root.add(new THREE.Mesh(g, uber), mir); }
 
   // ---- the gate's energy disc
   const gateMat = new THREE.MeshBasicNodeMaterial({ fog: false, side: THREE.DoubleSide });
@@ -193,7 +211,10 @@ export function createWorld(scene, { detail, asphalt, sky, env, uber, uberMirror
   const tHit = float(GATE.z).sub(positionWorld.z).div(min(rd.z, -0.02));
   const hx = positionWorld.x.add(rd.x.mul(tHit)), hy = rd.y.mul(tHit).sub(GATE.y);
   const streak = exp(hx.mul(hx).mul(-0.028).sub(hy.mul(hy).mul(0.012))).mul(step(GATE.z, positionWorld.z));
-  gm.emissiveNode = vec3(1.0, 0.33, 0.06).mul(streak).mul(mix(float(0.42), float(0.1), puddle)).mul(U.portal);
+  // Effect lights: a soft pool on the asphalt plus a stretched highlight in the wet
+  const wetGlint = [0, 1].map((i) => { const d = U.fxPos[i].sub(positionWorld), L = normalize(d); return U.fxCol[i].mul(pow(max(dot(rd, L), 0), mix(float(26), float(160), puddle))).div(dot(d, d).mul(0.02).add(1)); }).reduce((a, b) => a.add(b));
+  const blast = fxLight(positionWorld, vec3(0, 1, 0), 0.1).mul(albedo.mul(1.3).add(0.008)).add(wetGlint.mul(mix(float(0.05), float(0.22), puddle)));
+  gm.emissiveNode = vec3(1.0, 0.33, 0.06).mul(streak).mul(mix(float(0.42), float(0.1), puddle)).mul(U.portal).add(blast);
   const ground = new THREE.Mesh(new THREE.CircleGeometry(150, 48).rotateX(-Math.PI / 2), gm);
   ground.renderOrder = -10; root.add(ground);
 
@@ -235,14 +256,14 @@ export function createWorld(scene, { detail, asphalt, sky, env, uber, uberMirror
   const N = 420, rr = rng(4), rp = new Float32Array(N * 4);
   for (let i = 0; i < N; i++) { const a = rr() * Math.PI * 2, d = 3 + Math.sqrt(rr()) * 15; rp.set([Math.cos(a) * d, rr() * 16, Math.sin(a) * d - 5, 15 + rr() * 6], i * 4); }
   const rainMat = new THREE.MeshBasicNodeMaterial({ transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, fog: false });
-  const ra = attribute('rPos', 'vec4');
+  const ra = attribute('rPos', 'vec4'), rainAt = uniform(new THREE.Vector3()); // the shower follows the camera in cinematics
   rainMat.positionNode = Fn(() => {
-    const y = mod(ra.y.sub(U.time.mul(ra.w)), 16), c = vec3(ra.x.add(y.mul(0.05)), y, ra.z), toCam = normalize(cameraPosition.sub(c)), side = normalize(cross(vec3(0.05, 1, 0), toCam));
+    const y = mod(ra.y.sub(U.time.mul(ra.w)), 16), c = vec3(ra.x.add(y.mul(0.05)), y, ra.z).add(rainAt), toCam = normalize(cameraPosition.sub(c)), side = normalize(cross(vec3(0.05, 1, 0), toCam));
     return c.add(side.mul(positionLocal.x.mul(0.016))).add(vec3(0.05, 1, 0).mul(positionLocal.y.mul(0.62)));
   })();
   rainMat.colorNode = vec3(0.6, 0.72, 0.82).mul(smoothstep(0, 0.5, uv().y)).mul(0.13);
   const rain = new THREE.Mesh(quad(N, { rPos: [rp, 4] }), rainMat);
   rain.frustumCulled = false; rain.renderOrder = 6; root.add(rain);
 
-  return { root, setBlob, flushBlobs: () => { blobs.instanceMatrix.needsUpdate = true; }, rain, sun, back, ground, disc, triangles: yard.triangles };
+  return { root, setBlob, flushBlobs: () => { blobs.instanceMatrix.needsUpdate = true; }, rain, rainAt, sun, back, ground, disc, triangles: yard.triangles };
 }

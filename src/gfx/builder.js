@@ -1,8 +1,8 @@
 // Builds hard-surface models from code and merges everything into one geometry (= one draw call per model).
-// Vertex layout: position, normal, uv (box-projected, metres), color (linear), aMat (roughness, metalness, emissive, pattern).
-import * as THREE from 'three/webgpu';
+// Vertex layout: position, normal, uv (box-projected, metres), color (linear rgb + ambient occlusion), aMat (roughness, metalness, emissive, pattern).
+import * as THREE from 'three';
 
-export const PATTERN = { NONE: 0, HAZARD: 1, VENT: 2, PANEL: 3, CORRUGATED: 4, WINDOWS: 5, PAINT: 9 };
+export const PATTERN = { NONE: 0, HAZARD: 1, VENT: 2, PANEL: 3, CORRUGATED: 4, WINDOWS: 5, EYE: 6, PAINT: 9 };
 
 const _m = new THREE.Matrix4(), _q = new THREE.Quaternion(), _e = new THREE.Euler();
 const _v = new THREE.Vector3(), _n = new THREE.Vector3(), _s = new THREE.Vector3(1, 1, 1), _nm = new THREE.Matrix3();
@@ -151,7 +151,7 @@ export class Builder {
       this.uv.push(u * uv, w * uv);
       _v.applyMatrix4(_m); _n.applyMatrix3(_nm).normalize();
       this.pos.push(_v.x, _v.y, _v.z); this.nor.push(_n.x, _n.y, _n.z);
-      this.col.push(_c.r, _c.g, _c.b); this.mat.push(rough, metal, emissive, pattern);
+      this.col.push(_c.r, _c.g, _c.b, 1); this.mat.push(rough, metal, emissive, pattern);
       this.bone.push(this.boneId);
     }
     const I = geom.index, n = I ? I.count : P.count, at = (k) => base + (I ? I.getX(k) : k);
@@ -176,12 +176,29 @@ export class Builder {
 
   get triangles() { return this.idx.length / 3; }
 
+  /** Splits every edge longer than `max` in half until none is left. Neighbours split at the same points, so no cracks appear. */
+  subdivide(max) {
+    const S = { pos: 3, nor: 3, uv: 2, col: 4, mat: 4, bone: 1 }, mid = new Map(), m2 = max * max, out = [], P = this.pos;
+    const d2 = (a, b) => (P[a * 3] - P[b * 3]) ** 2 + (P[a * 3 + 1] - P[b * 3 + 1]) ** 2 + (P[a * 3 + 2] - P[b * 3 + 2]) ** 2;
+    const half = (a, b) => {
+      const k = a < b ? a * 4194304 + b : b * 4194304 + a; let i = mid.get(k); if (i !== undefined) return i;
+      i = P.length / 3; mid.set(k, i); for (const n in S) for (let c = 0; c < S[n]; c++) this[n].push(n === 'bone' ? this[n][a] : (this[n][a * S[n] + c] + this[n][b * S[n] + c]) / 2); return i;
+    };
+    const todo = []; for (let i = 0; i < this.idx.length; i += 3) todo.push([this.idx[i], this.idx[i + 1], this.idx[i + 2]]);
+    while (todo.length) {
+      const [a, b, c] = todo.pop(), ab = d2(a, b), bc = d2(b, c), ca = d2(c, a), far = Math.max(ab, bc, ca);
+      if (far <= m2) { out.push(a, b, c); continue; }
+      if (far === ab) { const m = half(a, b); todo.push([a, m, c], [m, b, c]); } else if (far === bc) { const m = half(b, c); todo.push([a, b, m], [a, m, c]); } else { const m = half(c, a); todo.push([a, b, m], [m, b, c]); }
+    }
+    this.idx = out; return this;
+  }
+
   build({ skinned = false } = {}) {
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.Float32BufferAttribute(this.pos, 3));
     g.setAttribute('normal', new THREE.Float32BufferAttribute(this.nor, 3));
     g.setAttribute('uv', new THREE.Float32BufferAttribute(this.uv, 2));
-    g.setAttribute('color', new THREE.Float32BufferAttribute(this.col, 3));
+    g.setAttribute('color', new THREE.Float32BufferAttribute(this.col, 4));
     g.setAttribute('aMat', new THREE.Float32BufferAttribute(this.mat, 4));
     if (skinned) {
       const n = this.bone.length, si = new Uint16Array(n * 4), sw = new Float32Array(n * 4);

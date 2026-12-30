@@ -10,8 +10,10 @@ import { createWorld } from './gfx/world.js';
 import { CarSystem } from './gfx/cars.js';
 import { Effects } from './gfx/fx.js';
 import { loadFonts } from './gfx/hud.js';
+import { loadAssets } from './gfx/assets.js';
 import { GameAudio } from './audio/audio.js';
 import { Game } from './game/game.js';
+import { createLoadingRoom } from './xr/loading.js';
 
 const $ = (s) => document.querySelector(s);
 const params = new URLSearchParams(location.search);
@@ -22,7 +24,7 @@ if (import.meta.env.DEV && params.has('emulate')) await (await import('./dev-emu
 async function boot() {
   const canvas = $('#view');
   const core = await createRenderer(canvas);
-  await loadFonts();
+  const [assets] = await Promise.all([loadAssets(), loadFonts()]);
   const { renderer } = core;
   const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(62, innerWidth / innerHeight, 0.04, 420);
   const detail = createDetailTexture(), asphalt = createAsphaltTexture(), { sky, env } = createSky();
@@ -31,9 +33,12 @@ async function boot() {
   const cars = new CarSystem(carMat, createUber(detail, { instancedPaint: true, mirror: true })); scene.add(cars.group);
   const fx = new Effects(scene, detail, carMat), audio = new GameAudio();
   cars.onLand = (c, v) => { fx.puff(c.pos, 3, { size: 0.9 }); audio.play('heavy', { gain: Math.min(0.8, v * 0.07), pos: c.pos.clone().setY(c.pos.y - 4.3) }); audio.play('clang', { gain: 0.25, rate: 0.6 }); };
-  const game = new Game({ scene, camera, world, cars, fx, audio, detail });
+  const game = new Game({ scene, camera, world, cars, fx, audio, detail, assets });
 
-  let mode = 'attract', session = null, last = performance.now(), hidden = false;
+  await game.prewarm(() => core.compile(scene, camera));
+
+  const room = createLoadingRoom();
+  let mode = 'attract', session = null, last = performance.now(), hidden = false, loading = null; // loading: resolves once the room has been on show for a few frames
   const resize = () => { if (renderer.xr.isPresenting) return; renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5)); renderer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); };
   addEventListener('resize', resize); resize();
 
@@ -47,19 +52,23 @@ async function boot() {
       session.addEventListener('end', leave);
       session.addEventListener('visibilitychange', () => { hidden = session?.visibilityState !== 'visible'; if (hidden) { game.pause(); audio.suspend(); } else audio.resume(); });
       camera.fov = 90; mode = 'xr'; game.input.mode = 'xr'; ui.root.hidden = true;
-      game.enterPlay();
+      let shown; const visible = new Promise((r) => { shown = r; }); room.reset(); loading = { frames: 0, shown };
       await renderer.xr.setSession(session);
       renderer.xr.setFoveation(0.8);
       const want = params.has('hz') ? +params.get('hz') : 72;
       if (session.supportedFrameRates && [...session.supportedFrameRates].includes(want)) session.updateTargetFrameRate?.(want).catch(() => {});
       renderer.xr.getReferenceSpace()?.addEventListener?.('reset', () => { game.needCalibrate = true; });
+      // The headset needs its own version of every shader. Build them while the loading room is on show, then start.
+      const mine = session; await visible; if (session === mine) await game.prewarm(() => core.compile(scene, camera, (e) => room.progress(e.loaded / e.total)));
+      if (session !== mine) return; // the player left while it was loading
+      loading = null; game.enterPlay();
     } catch (e) {
       console.error(e); setStatus(`VR could not start: ${e.message}`, true); if (session) session.end().catch(() => {}); else if (mode === 'xr') leave();
     }
     ui.vr.disabled = false;
   }
   function leave() {
-    session = null; mode = 'attract'; hidden = false; ui.root.hidden = false; ui.keys.hidden = true; game.input.unbindDesktop(); game.enterAttract(); document.exitPointerLock?.(); camera.fov = 62; audio.suspend(); setTimeout(resize, 50);
+    loading?.shown(); loading = null; session = null; mode = 'attract'; hidden = false; ui.root.hidden = false; ui.keys.hidden = true; game.input.unbindDesktop(); game.enterAttract(); document.exitPointerLock?.(); camera.fov = 62; audio.suspend(); setTimeout(resize, 50);
   }
 
   // ---- desktop
@@ -69,6 +78,7 @@ async function boot() {
   addEventListener('keydown', (e) => {
     if (mode !== 'desktop') return;
     if (e.code === 'Escape') return leave();
+    if (game.cinema.active) { if (e.code === 'Space' || e.code === 'Enter') { e.preventDefault(); game.cinema.skip(); } return; }
     if (e.code === 'Enter') return void game.pressButton(0);
     const n = ['Digit1', 'Digit2', 'Digit3', 'Digit4'].indexOf(e.code); if (n >= 0) game.pressButton(n);
     if (e.code === 'KeyP') game.paused ? game.resume() : game.pause();
@@ -82,7 +92,7 @@ async function boot() {
   if (core.vrSupported) { ui.vr.disabled = false; setStatus(core.webgpu ? 'Headset ready. Rendering with WebGPU.' : 'Headset ready. This browser has no WebGPU for VR yet, so it will use WebGL 2.'); }
   else if (!isSecureContext) setStatus('VR needs a secure page. Open this over https, or as localhost through USB.', true);
   else { ui.vr.disabled = true; setStatus(`No headset found in this browser. Open this page in Meta Quest Browser, or play here with mouse and keyboard. Rendering with ${api}.`); }
-  document.body.classList.add('ready');
+  document.body.classList.add('ready'); audio.prepare();
 
   function tick(dt, frame) {
     if (mode === 'xr' && frame && session) game.input.updateXR(frame, renderer.xr.getReferenceSpace(), session, dt);
@@ -92,6 +102,7 @@ async function boot() {
   const dev = { manual: false }; // tests set manual and call tick() themselves
   renderer.setAnimationLoop((time, frame) => {
     const now = performance.now(), dt = Math.min(0.05, Math.max(0.001, (now - last) / 1000)); last = now;
+    if (loading) { if (frame) { room.update(frame.getViewerPose(renderer.xr.getReferenceSpace()), dt); if (++loading.frames === 4) loading.shown(); core.render(room.scene, room.camera); } return; }
     if (!dev.manual) tick(dt, frame);
     core.render(scene, camera);
   });

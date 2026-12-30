@@ -48,12 +48,23 @@ h1 {
 .moves dt { font-weight: 700; color: var(--machine); }
 .moves dd { margin: 0; color: #dbe3e8; }
 .note { margin: .9rem 0 0; font-size: 1rem; color: var(--storm); }
+.credits { margin: .6rem 0 0; font-size: .875rem; line-height: 1.4; color: var(--storm); }
+.credits a { color: inherit; text-underline-offset: .15em; }
+.credits a:hover { color: var(--paint); }
+.credits a:focus-visible { outline: 2px solid var(--machine); outline-offset: 2px; }
 
 #keys { position: fixed; left: 50%; bottom: .9rem; transform: translateX(-50%); display: flex; flex-wrap: wrap; justify-content: center; gap: .3rem 1.1rem; width: max-content; max-width: calc(100vw - 9rem); padding: .5rem 1rem; background: rgb(15 19 23 / .78); font-size: .9375rem; pointer-events: none; }
 kbd { font: 700 .875rem/1 var(--body); padding: .16rem .4rem; background: var(--machine); color: #14181c; border-radius: 2px; }
 #mute { position: fixed; right: 1rem; top: 1rem; border: 0; padding: .55rem .9rem; background: rgb(15 19 23 / .7); color: var(--paint); font: 500 1rem/1 var(--body); cursor: pointer; }
 #mute:hover { background: rgb(15 19 23 / .92); }
 #mute:focus-visible { outline: 3px solid var(--machine); }
+
+/* Cinematics on a flat screen: letterbox bars, no key hints */
+body::before, body::after { content: ""; position: fixed; left: 0; right: 0; height: 9vh; background: #000; z-index: 2; pointer-events: none; transform: scaleY(0); transition: transform .35s ease; }
+body::before { top: 0; transform-origin: top; }
+body::after { bottom: 0; transform-origin: bottom; }
+.cine::before, .cine::after { transform: none; }
+.cine #keys, .cine #mute { visibility: hidden; }
 
 @media (max-width: 46rem), (max-aspect-ratio: 1/1) {
   #ui { grid-template-columns: 1fr; align-content: end; background: linear-gradient(0deg, rgb(15 19 23 / .92) 30%, rgb(15 19 23 / .2) 80%); }
@@ -63,4 +74,4 @@ kbd { font: 700 .875rem/1 var(--body); padding: .16rem .4rem; background: var(--
   #ui { grid-template-columns: minmax(20rem, 25rem) 1fr minmax(18rem, 22rem); background: linear-gradient(90deg, rgb(15 19 23 / .8) 0, transparent 45%, transparent 62%, rgb(15 19 23 / .82) 100%); }
   .moves { grid-column: 3; grid-row: 1; }
 }
-@media (prefers-reduced-motion: reduce) { #view { transition: none; } }
+@media (prefers-reduced-motion: reduce) { #view, body::before, body::after { transition: none; } }

@@ -1,11 +1,12 @@
 // Articulated hands driven by 25 tracked joints: the pilot's gloves, the giant robot hands and the guide holograms.
 import * as THREE from 'three/webgpu';
-import { Builder, PATTERN as P, capsule, cyl, box, sphere } from './builder.js';
-import { createRigidMesh, createRigidSkeleton, segmentMatrix, solveIK } from './mech.js';
+import { Builder, PATTERN as P, capsule, cyl } from './builder.js';
+import { createRigidMesh, createRigidSkeleton, segmentMatrix } from './mech.js';
+import { PilotArm } from './arm.js';
 import { J, LONG_FINGERS, FINGER_DATA, THUMB_DATA } from '../xr/syntheticHand.js';
 
-// Bones: 0 palm, 1-3 thumb, 4-6 index, 7-9 middle, 10-12 ring, 13-15 pinky, 16 forearm, 17 upper arm
-const BONES = 18, FOREARM = 16, UPPER = 17;
+// Bones: 0 palm, 1-3 thumb, 4-6 index, 7-9 middle, 10-12 ring, 13-15 pinky, 16 forearm (glove sleeve only; robot arms live in arm.js)
+const BONES = 17, FOREARM = 16;
 const SEGMENTS = []; // [bone, jointA, jointB, nominal length]
 for (let s = 0; s < 3; s++) SEGMENTS.push([1 + s, J.THUMB[s], J.THUMB[s + 1], THUMB_DATA.len[s]]);
 LONG_FINGERS.forEach((ids, f) => { for (let s = 0; s < 3; s++) SEGMENTS.push([4 + f * 3 + s, ids[s + 1], ids[s + 2], FINGER_DATA[f].len[s]]); });
@@ -48,69 +49,63 @@ function gloveGeometry(m) {
   return b.build({ skinned: true });
 }
 
-/** Giant hydraulic hand and arm. Authored at human scale, drawn at robot scale. */
+/** Giant hydraulic hand. Authored at human scale, drawn at robot scale. */
 function robotGeometry(m) {
   const b = new Builder();
-  const dark = { color: 0x1a1c20, rough: 0.55, metal: 0.65 }, steel = { color: 0x868c92, rough: 0.3, metal: 0.9 };
-  const yellow = { color: 0xe0930c, rough: 0.42, metal: 0.25 }, pale = { color: 0xd4d8da, rough: 0.45, metal: 0.15 };
+  const dark = { color: 0x1a1c20, rough: 0.5, metal: 0.65 }, steel = { color: 0x8d9399, rough: 0.26, metal: 0.95 }, brass = { color: 0xa8792c, rough: 0.3, metal: 0.9 };
+  const yellow = { color: 0xe0930c, rough: 0.4, metal: 0.2 }, pale = { color: 0xd4d8da, rough: 0.42, metal: 0.12 }, rubber = { color: 0x0c0d0f, rough: 0.95, metal: 0 };
   const orange = { color: 0xff5a12, emissive: 0.45, rough: 0.4, metal: 0 }, cyan = { color: 0x39c6ff, emissive: 0.8, metal: 0 };
+  const across = [0, 0, Math.PI / 2], along = [Math.PI / 2, 0, 0];
   b.setBone(0);
   b.group([0, 0, 0], [0, 0, 0], [m, 1, 1], () => {
-    b.box([0.084, 0.034, 0.078], [0.004, -0.004, -0.05], { ...dark, bevel: 0.007 });
-    b.box([0.074, 0.014, 0.058], [0.004, 0.018, -0.048], { ...pale, bevel: 0.005 });
-    b.box([0.04, 0.004, 0.03], [0.004, 0.0262, -0.046], { ...dark, bevel: 0.001 });
-    for (let i = 0; i < 3; i++) b.box([0.007, 0.003, 0.016], [-0.007 + i * 0.011, 0.028, -0.046], { ...cyan, bevel: 0 });
-    b.box([0.03, 0.03, 0.05], [-0.034, -0.01, -0.034], { ...dark, bevel: 0.006, rot: [0, 0.45, 0] });
-    b.box([0.012, 0.016, 0.06], [0.047, 0.002, -0.05], { ...yellow, bevel: 0.003 });
-    b.add(cyl(0.013, 0.012, 14), { ...cyan, pos: [0.004, -0.021, -0.052] }); // palm emitter
-    b.add(cyl(0.019, 0.01, 14), { ...steel, pos: [0.004, -0.02, -0.052] });
-    for (let f = 0; f < 4; f++) b.add(cyl(0.0105, 0.018, 10), { ...steel, pos: [FINGER_DATA[f].prox[0], 0.002, FINGER_DATA[f].prox[2] + 0.004], rot: [0, 0, Math.PI / 2] });
+    b.box([0.084, 0.032, 0.076], [0.004, -0.004, -0.051], { ...dark, bevel: 0.006 });
+    // layered back plates with a vented power cell
+    b.box([0.078, 0.011, 0.036], [0.004, 0.0165, -0.071], { ...pale, bevel: 0.004, top: [0.92, 0.8, 0, 0.002] });
+    b.box([0.066, 0.013, 0.03], [0.004, 0.0165, -0.036], { ...yellow, bevel: 0.004, top: [0.86, 0.8, 0, 0] });
+    b.box([0.042, 0.005, 0.02], [0.004, 0.0238, -0.0705], { ...dark, bevel: 0.0015 });
+    for (let i = 0; i < 4; i++) b.box([0.0055, 0.0032, 0.014], [-0.0105 + i * 0.0097, 0.0262, -0.0705], { ...cyan, bevel: 0 });
+    b.box([0.03, 0.0035, 0.014], [0.004, 0.0238, -0.036], { ...dark, bevel: 0.001, pattern: P.VENT, uv: 9 });
+    for (const [x, z] of [[-0.028, -0.058], [0.036, -0.058], [-0.026, -0.084], [0.034, -0.084]]) b.add(cyl(0.0026, 0.003, 6, { bevel: 0.0006 }), { ...steel, pos: [x, 0.0232, z] });
+    b.box([0.012, 0.018, 0.062], [0.0475, 0, -0.05], { ...yellow, bevel: 0.003 }); b.box([0.004, 0.009, 0.04], [0.0545, 0, -0.05], { ...dark, bevel: 0.001 });
+    // thumb root: a proper swivel joint
+    b.box([0.03, 0.028, 0.046], [-0.034, -0.009, -0.034], { ...dark, bevel: 0.005, rot: [0, 0.45, 0] }); b.add(cyl(0.0165, 0.03, 16, { bevel: 0.002 }), { ...steel, pos: [-0.03, -0.007, -0.028] }); b.add(cyl(0.0115, 0.034, 16, { bevel: 0.002 }), { ...yellow, pos: [-0.03, -0.007, -0.028] });
+    // palm: pads around the repulsor
+    b.add(cyl(0.0205, 0.009, 24, { bevel: 0.002 }), { ...steel, pos: [0.004, -0.0205, -0.052] }); b.add(cyl(0.0165, 0.0115, 24, { bevel: 0.001 }), { ...rubber, pos: [0.004, -0.0205, -0.052] }); b.add(cyl(0.0128, 0.0135, 24, { bevel: 0 }), { color: 0x39c6ff, emissive: 0.9, metal: 0, pattern: P.EYE, uv: 1 / 0.0128, pos: [0.004, -0.0205, -0.052], rot: [Math.PI, 0, 0] });
+    for (const [x, z, w, d] of [[0.036, -0.05, 0.016, 0.05], [0.004, -0.0825, 0.052, 0.011], [-0.024, -0.062, 0.013, 0.026]]) b.box([w, 0.006, d], [x, -0.021, z], { ...rubber, bevel: 0.002 });
+    // knuckle bar
+    b.add(cyl(0.0088, 0.082, 14, { bevel: 0.002 }), { ...dark, pos: [0.004, 0.002, -0.0885], rot: across });
+    for (let f = 0; f < 4; f++) { b.add(cyl(0.0118, 0.0165, 14, { bevel: 0.0016 }), { ...steel, pos: [FINGER_DATA[f].prox[0], 0.002, FINGER_DATA[f].prox[2] + 0.004], rot: across }); b.box([0.0145, 0.008, 0.017], [FINGER_DATA[f].prox[0], 0.0135, FINGER_DATA[f].prox[2] + 0.006], { ...yellow, bevel: 0.003 }); }
+    // wrist coupling that meets the arm's last link
+    b.add(cyl(0.034, 0.018, 24, { bevel: 0.004 }), { ...dark, pos: [0.002, -0.002, -0.004], rot: along }); b.add(cyl(0.038, 0.012, 24, { bevel: 0.003 }), { ...steel, pos: [0.002, -0.002, 0.009], rot: along });
+    b.add(cyl(0.0345, 0.006, 24, { bevel: 0 }), { ...cyan, pos: [0.002, -0.002, 0.0175], rot: along }); b.add(cyl(0.04, 0.014, 24, { bevel: 0.004 }), { ...yellow, pos: [0.002, -0.002, 0.027], rot: along }); b.add(cyl(0.03, 0.03, 18, { bevel: 0.003 }), { ...dark, pos: [0.002, -0.002, 0.045], rot: along });
+    for (let i = 0; i < 8; i++) { const a = (i / 8) * Math.PI * 2; b.add(cyl(0.0032, 0.003, 6), { ...brass, pos: [0.002 + Math.cos(a) * 0.0345, -0.002 + Math.sin(a) * 0.0345, 0.0025], rot: along }); }
   });
   for (const [bone, , , len] of SEGMENTS) {
     b.setBone(bone);
     const thumb = bone < 4, s = thumb ? bone - 1 : (bone - 4) % 3, w = thumb ? 0.021 : bone > 12 ? 0.0165 : 0.019;
-    b.add(cyl(w * 0.52, w * 1.02, 12, { bevel: 0.0012 }), { ...steel, rot: [0, 0, Math.PI / 2] });
-    b.box([w * 0.72, w * 0.72, len * 0.9], [0, 0, -len * 0.5], { ...dark, bevel: 0.002 });
-    b.box([w, w * 0.78, len * 0.62], [0, w * 0.2, -len * 0.53], { ...(s === 1 ? yellow : dark), bevel: 0.003 });
-    if (s === 0) b.box([w * 0.6, 0.004, len * 0.4], [0, w * 0.62, -len * 0.52], { ...pale, bevel: 0.001 });
-    if (s === 1) b.box([w * 0.35, 0.003, len * 0.34], [0, w * 0.61, -len * 0.52], { ...orange, bevel: 0 });
-    if (s === 2) b.box([w * 0.95, w * 0.9, len * 0.5], [0, -0.0005, -len * 0.7], { ...yellow, bevel: 0.004 });
+    // hinge: fork, pin and caps
+    b.add(cyl(w * 0.5, w * 0.94, 16, { bevel: 0.0012 }), { ...steel, rot: across }); b.add(cyl(w * 0.34, w * 1.12, 12, { bevel: 0.001 }), { ...brass, rot: across });
+    b.box([w * 0.62, w * 0.62, len * 0.92], [0, -w * 0.02, -len * 0.5], { ...dark, bevel: 0.002 });
+    for (const x of [-1, 1]) b.box([w * 0.14, w * 0.66, len * 0.5], [x * w * 0.42, 0, -len * 0.3], { ...steel, bevel: 0.0012 });
+    b.box([w * 1.02, w * 0.56, len * 0.6], [0, w * 0.3, -len * 0.55], { ...(s === 1 ? yellow : s === 0 ? pale : dark), bevel: 0.0034, top: [0.78, 0.86, 0, 0] });
+    b.rod([0, -w * 0.42, -len * 0.16], [0, -w * 0.42, -len * 0.84], w * 0.12, { ...steel, seg: 8 }); // tendon ram
+    if (s < 2) b.box([w * 0.7, 0.004, len * 0.36], [0, -w * 0.46, -len * 0.55], { ...rubber, bevel: 0.001 });
+    if (s === 1) b.box([w * 0.3, 0.0026, len * 0.32], [0, w * 0.585, -len * 0.55], { ...orange, bevel: 0 });
+    if (s === 2) { b.box([w * 0.98, w * 0.92, len * 0.52], [0, 0, -len * 0.7], { ...yellow, bevel: 0.0042 }); b.box([w * 0.72, 0.004, len * 0.38], [0, -w * 0.47, -len * 0.7], { ...rubber, bevel: 0.001 }); b.box([w * 0.5, 0.0022, len * 0.24], [0, w * 0.47, -len * 0.7], { ...dark, bevel: 0.0006 }); }
   }
-  // Forearm: authored in robot metres (nominal 2.0), so no extra scaling.
-  b.setBone(FOREARM);
-  const L = 2.0;
-  b.add(cyl(0.3, 0.6, 18), { ...dark, rot: [0, 0, Math.PI / 2] });
-  b.add(cyl(0.22, 0.68, 18), { ...steel, rot: [0, 0, Math.PI / 2] });
-  b.box([0.34, 0.34, L * 0.86], [0, 0, -L * 0.48], { ...dark, bevel: 0.04 });
-  b.add(box(0.62, 1.05, 0.56, { bevel: 0.08, top: [0.78, 0.8, 0, 0] }), { ...yellow, pos: [0, 0.05, -0.95], rot: [-Math.PI / 2, 0, 0] });
-  b.box([0.4, 0.05, 0.62], [0, 0.34, -0.92], { ...dark, pattern: P.VENT });
-  b.box([0.3, 0.05, 0.16], [0, 0.335, -1.36], { ...yellow, pattern: P.HAZARD });
-  for (const x of [-0.24, 0.24]) {
-    b.cyl(0.035, 1.5, [x, -0.16, -0.98], { ...steel, seg: 8, rot: [Math.PI / 2, 0, 0] });
-    b.cyl(0.062, 0.7, [x, -0.16, -0.72], { ...dark, seg: 8, rot: [Math.PI / 2, 0, 0] });
-    b.box([0.04, 0.16, 0.5], [x * 1.3, 0.06, -0.9], orange);
-  }
-  for (let i = 0; i < 4; i++) b.add(cyl(0.2 - i * 0.012, 0.07, 18), { ...(i % 2 ? steel : dark), pos: [0, 0, -1.58 - i * 0.085], rot: [Math.PI / 2, 0, 0] });
-  b.add(cyl(0.16, 0.2, 16), { ...dark, pos: [0, 0, -1.93], rot: [Math.PI / 2, 0, 0] });
-  b.setBone(UPPER);
-  b.box([0.4, 0.4, L * 0.9], [0, 0, -L * 0.5], { ...dark, bevel: 0.05 });
-  b.box([0.58, 0.44, 1.1], [0, 0.08, -0.95], { ...yellow, bevel: 0.08 });
-  b.box([0.36, 0.05, 0.7], [0, 0.31, -0.95], { ...dark, pattern: P.VENT });
-  b.add(cyl(0.36, 0.62, 18), { ...dark, rot: [0, 0, Math.PI / 2] });
   return b.build({ skinned: true });
 }
 
-export const ARM_LEN = 2.0;
 const _a = new THREE.Vector3(), _b = new THREE.Vector3(), _u = new THREE.Vector3(), _s = new THREE.Vector3(), _el = new THREE.Vector3(), _w = new THREE.Vector3();
-const HIDE = new THREE.Matrix4().makeScale(0, 0, 0);
 
 export class HandRig {
-  /** kind: 'glove' | 'robot' */
-  constructor(kind, handedness, material) {
+  /** kind: 'glove' | 'robot'. arm: { geometry, material } adds the KUMA arm behind a robot hand. */
+  constructor(kind, handedness, material, arm = null) {
     this.side = handedness === 'left' ? -1 : 1;
     this.kind = kind;
     this.skeleton = createRigidSkeleton(BONES);
     this.mesh = createRigidMesh(kind === 'glove' ? gloveGeometry(this.side) : robotGeometry(this.side), material, this.skeleton);
+    this.arm = arm ? new PilotArm(this.side, arm.geometry, arm.material) : null;
     this.wrist = new THREE.Vector3(); // drawn wrist position
     this.elbow = new THREE.Vector3();
     this.scale = 1;
@@ -137,13 +132,7 @@ export class HandRig {
       _w.set(this.side * 0.24, -0.42, 0.1).sub(wrist).normalize();
       _el.lerp(_w, 0.45).normalize().multiplyScalar(0.25).add(wrist);
       segmentMatrix(bones[FOREARM].matrixWorld, _el, wrist, _u.set(0, 1, 0).applyQuaternion(q[0]), 0.25);
-      bones[UPPER].matrixWorld.copy(HIDE);
       this.elbow.copy(_el);
-    } else if (shoulder) {
-      _w.copy(wrist);
-      solveIK(shoulder, _w, ARM_LEN, ARM_LEN, _u.set(this.side * 1.0, -0.9, 0.2), this.elbow);
-      segmentMatrix(bones[FOREARM].matrixWorld, this.elbow, wrist, _u.set(this.side * 0.45, 1, 0.1), ARM_LEN);
-      segmentMatrix(bones[UPPER].matrixWorld, shoulder, this.elbow, _u.set(this.side * 0.6, 1, 0), ARM_LEN);
-    } else { bones[FOREARM].matrixWorld.copy(HIDE); bones[UPPER].matrixWorld.copy(HIDE); }
+    } else if (this.arm && shoulder) { this.arm.update(shoulder, _w.set(0, 0, 0.056 * scale).applyQuaternion(q[0]).add(wrist), q[0]); this.elbow.copy(this.arm.elbow); }
   }
 }

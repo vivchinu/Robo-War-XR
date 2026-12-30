@@ -123,3 +123,31 @@ export function createSky(w = 1024, h = 512) {
   envTex.needsUpdate = true;
   return { sky: tex, env: envTex };
 }
+
+/** Water on glass. RG: surface normal, B: drop mask, A: a random number per drop, for timing. Tileable. */
+export function createDropTexture(size = 256) {
+  const r = rng(77), d = new Uint8Array(size * size * 4); for (let i = 0; i < d.length; i += 4) { d[i] = d[i + 1] = 128; }
+  for (let k = 0; k < 150; k++) {
+    const cx = r() * size, cy = r() * size, R = 2 + r() ** 3 * 8, sy = 1 + r() * 0.35, id = (r() * 255) | 0;
+    for (let y = -Math.ceil(R * sy); y <= R * sy; y++) for (let x = -Math.ceil(R); x <= R; x++) {
+      const u = x / R, v = y / (R * sy), q = Math.hypot(u, v); if (q > 1) continue;
+      const i = ((((cy + y) | 0) + size) % size * size + (((cx + x) | 0) + size) % size) * 4, m = Math.min(1, (1 - q) * 3.2) * 255; if (d[i + 2] > m) continue;
+      d[i] = 128 + u * q * 127; d[i + 1] = 128 + v * q * 127; d[i + 2] = m; d[i + 3] = id;
+    }
+  }
+  return finish(d, size);
+}
+
+/** Cracked glass. R: crack brightness, G: how much damage it takes before that crack shows. */
+export function createCrackTexture(w = 768, h = 512) {
+  const c = document.createElement('canvas'); c.width = w; c.height = h; const x = c.getContext('2d'), r = rng(31); x.fillStyle = '#00ff00'; x.fillRect(0, 0, w, h); x.lineCap = 'round';
+  const at = [[0.13, 0.3, 0], [0.88, 0.22, 0.28], [0.8, 0.83, 0.52], [0.2, 0.86, 0.7]];
+  for (const [ax, ay, order] of at) {
+    const X = ax * w, Y = ay * h, line = (px, py, ang, len, wd, k) => {
+      for (let i = 0; i < 7 && len > 0; i++) { const s = len / 7, nx = px + Math.cos(ang) * s, ny = py + Math.sin(ang) * s, g = Math.min(250, (order + (k + i * 0.02)) * 255) | 0; x.strokeStyle = `rgb(${(235 - i * 22) | 0},${g},0)`; x.lineWidth = wd * (1 - i * 0.11); x.beginPath(); x.moveTo(px, py); x.lineTo(nx, ny); x.stroke(); px = nx; py = ny; ang += (r() - 0.5) * 0.55; if (r() < 0.3 && wd > 1) line(px, py, ang + (r() < 0.5 ? 0.7 : -0.7), len * 0.45, wd * 0.6, k + 0.04); }
+    };
+    for (let i = 0; i < 13; i++) line(X, Y, (i / 13) * 6.283 + r() * 0.3, h * (0.12 + r() * 0.26), 2.2, 0.03);
+    for (const R of [9, 20, 36]) { x.lineWidth = 1.2; x.strokeStyle = `rgb(200,${((order + 0.05) * 255) | 0},0)`; x.beginPath(); for (let i = 0; i <= 13; i++) { const a = (i / 13) * 6.283, q = R * (0.75 + r() * 0.5); x[i ? 'lineTo' : 'moveTo'](X + Math.cos(a) * q, Y + Math.sin(a) * q); } x.stroke(); }
+  }
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.NoColorSpace; t.generateMipmaps = true; t.minFilter = THREE.LinearMipmapLinearFilter; t.anisotropy = 4; return t;
+}
