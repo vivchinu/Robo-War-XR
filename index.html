@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Robo War XR</title>
+<meta name="description" content="Pilot a giant fighting robot with your bare hands. A hand-tracked VR game for Meta Quest 3.">
+<meta name="theme-color" content="#1b2127">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath fill='%23e39c0e' d='M4 9l5-5h14l5 5v14l-5 5H9l-5-5z'/%3E%3Cpath fill='%231b2127' d='M8 12h16v6H8z'/%3E%3Cpath fill='%2339c6ff' d='M10 14h5v2h-5zm7 0h5v2h-5z'/%3E%3C/svg%3E">
+</head>
+<body>
+<canvas id="view" aria-label="Game view"></canvas>
+
+<main id="ui">
+  <div class="pitch">
+    <h1>Robo<br>War XR</h1>
+    <p class="lead">Your hands are the controls. Raise a fist and a five-metre robot raises its own.</p>
+    <div class="actions">
+      <button id="enter-vr" class="plate primary" disabled>Enter VR</button>
+      <button id="enter-desktop" class="plate">Play with mouse</button>
+    </div>
+    <p id="status" role="status">Starting the graphics engine</p>
+  </div>
+
+  <section class="moves" aria-labelledby="moves-title">
+    <h2 id="moves-title">Hand moves</h2>
+    <dl>
+      <div><dt>Punch</dt><dd>Make a fist and strike forward. Speed is damage.</dd></div>
+      <div><dt>Guard</dt><dd>Both fists beside your face. Time it late to parry.</dd></div>
+      <div><dt>Dodge</dt><dd>Lean your head sideways, or duck under hooks.</dd></div>
+      <div><dt>Throw a car</dt><dd>Open hand until it glows, fist to grab, swing and let go.</dd></div>
+      <div><dt>Palm blast</dt><dd>Show your open palm, let it charge, then push.</dd></div>
+      <div><dt>Overdrive</dt><dd>Gold meter full: push both palms out and hold.</dd></div>
+    </dl>
+    <p class="note">You practise each move in the cockpit before your first fight.</p>
+  </section>
+</main>
+
+<aside id="keys" hidden aria-label="Mouse and keyboard controls">
+  <span><kbd>Left</kbd> <kbd>Right</kbd> click punch</span>
+  <span><kbd>Space</kbd> guard</span>
+  <span><kbd>A</kbd> <kbd>D</kbd> lean</span>
+  <span><kbd>S</kbd> duck</span>
+  <span><kbd>F</kbd> grab, throw</span>
+  <span><kbd>Q</kbd> <kbd>E</kbd> hold, release to blast</span>
+  <span><kbd>R</kbd> overdrive</span>
+  <span><kbd>1</kbd> to <kbd>4</kbd> cockpit buttons</span>
+  <span><kbd>Esc</kbd> leave</span>
+</aside>
+<button id="mute" type="button">Sound on</button>
+<noscript>Robo War XR needs JavaScript.</noscript>
+<script type="module" src="/src/main.js"></script>
+</body>
+</html>
