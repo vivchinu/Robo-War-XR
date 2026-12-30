@@ -17,3 +17,5 @@ export function pilotToRobot(wrist, out) {
   return out;
 }
 export function robotToPilot(robot, out) { return out.subVectors(robot, ROBOT_REST).divide(SCALE).add(PILOT_REST); }
+/** The same mapping for directions, so the robot's forearm lines up with the pilot's. */
+export function pilotDirToRobot(dir, out) { return out.copy(dir).multiply(SCALE).normalize(); }

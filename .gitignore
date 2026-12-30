@@ -3,3 +3,6 @@ dist/
 *.log
 .DS_Store
 models-src/
+art/out/
+*.blend1
+__pycache__/

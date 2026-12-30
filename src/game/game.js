@@ -9,19 +9,22 @@ import { createOrb, createBeam, createFade, createVortex, createOverdrive } from
 import { buildMech, createRigidMesh, createRigidSkeleton, MechPoser, createPose, BONES, BONE, STANDARD } from '../gfx/mech.js';
 import { GATE } from '../gfx/world.js';
 import { PilotArm } from '../gfx/arm.js';
+import { coarse } from '../gfx/builder.js';
 import { createHangar } from '../gfx/hangar.js';
 import { Cinema, launchShots, entranceShots, finisherShots } from './cinema.js';
 import { PilotInput, ORIENT } from '../xr/input.js';
-import { HandEvents, OneEuroVec3, TUNING, isGuard, isOverdrivePose } from '../xr/gestures.js';
+import { HandEvents, TUNING, isGuard, isOverdrivePose } from '../xr/gestures.js';
+import { ArmSolver, Follower } from '../xr/body.js';
 import { createJointSet, poseHand } from '../xr/syntheticHand.js';
 import { Enemy, MELEE } from './enemy.js';
 import { Guide, STEPS } from './guide.js';
-import { EYE_HEIGHT, HAND_SCALE, FIST_RADIUS, ROBOT_REST, pilotToRobot } from './mapping.js';
-import { OPPONENTS, ATTACKS, PLAYER_MAX_HP, ENERGY_MAX, OVERDRIVE_MAX, BLAST_COST, punchDamage, resolveIncoming, fightScore } from './combat.js';
+import { EYE_HEIGHT, HAND_SCALE, FIST_RADIUS, ROBOT_REST, pilotToRobot, pilotDirToRobot } from './mapping.js';
+import { Controls } from './controls.js';
+import { OPPONENTS, ATTACKS, POWER, VENT, HORN_WAIT, PLAYER_MAX_HP, ENERGY_MAX, OVERDRIVE_MAX, BLAST_COST, punchDamage, resolveIncoming, fightScore } from './combat.js';
 
 const V = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z);
 const damp = THREE.MathUtils.damp, clamp = THREE.MathUtils.clamp;
-const _a = V(), _b = V(), _c = V(), _q = new THREE.Quaternion(), _qq = new THREE.Quaternion(), _m = new THREE.Matrix4(), _e = new THREE.Euler();
+const _a = V(), _b = V(), _c = V(), _w = V(), _q = new THREE.Quaternion(), _qq = new THREE.Quaternion(), _m = new THREE.Matrix4(), _e = new THREE.Euler();
 const EYE = V(0, EYE_HEIGHT, 0), FWD = V(0, 0, -1), GONE = new THREE.Matrix4().makeScale(0, 0, 0);
 const store = { get: (k) => { try { return localStorage.getItem('robowar.' + k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem('robowar.' + k, v); } catch { /* private mode */ } } };
 
@@ -36,31 +39,31 @@ export class Game {
     this.events = [new HandEvents(), new HandEvents()];
 
     // Hands: pilot gloves, robot hands, guide ghosts
-    const gloveMat = createUber(detail, { wet: 0, detailScale: 7 }), robotMat = createUber(detail, { wet: 0.25, detailScale: 1.4 });
+    const gloveMat = createUber(detail, { wet: 0, detailScale: 7, soft: true }), robotMat = createUber(detail, { wet: 0.25, detailScale: 1.4 });
     this.gloves = ['left', 'right'].map((s) => new HandRig('glove', s, gloveMat));
-    const armMat = createUber(detail, { maps: assets.kuma.maps, wet: 0.3, detailScale: 1.2 });
-    this.robots = ['left', 'right'].map((s) => new HandRig('robot', s, robotMat, { geometry: assets.kuma.lods[0], material: armMat }));
+    const armMat = createUber(detail, { maps: { uvScale: 1 }, wet: 0.3, detailScale: 1.1 }); // maps without textures: detail is projected from the shape
+    this.robots = ['left', 'right'].map((s) => new HandRig('robot', s, robotMat, { geometry: assets.arm.lods[0], material: armMat }));
     this.ghostMat = createHologram({ opacity: 0.6, lines: 420 });
     this.ghosts = ['left', 'right'].map((s) => new HandRig('glove', s, this.ghostMat));
     for (const r of [...this.gloves, ...this.robots, ...this.ghosts]) this.cab.add(r.mesh);
     for (const r of this.robots) this.cab.add(r.arm.mesh);
     this.ghosts.forEach((g) => { g.mesh.renderOrder = 30; g.mesh.visible = false; });
     this.ghostJoints = [createJointSet(), createJointSet()];
-    this.arm = [0, 1].map((i) => ({ wrist: V(ROBOT_REST.x + (i ? 0.8 : -0.8), ROBOT_REST.y, ROBOT_REST.z), prev: V(), vel: V(), fist: V(), fistPrev: V(), palm: V(), filter: new OneEuroVec3(), target: V(), whoosh: 0, car: null, aimCar: null, seekCar: null, dwell: 0, aimFor: 0, contact: false }));
+    this.arm = [0, 1].map((i) => ({ wrist: V(ROBOT_REST.x + (i ? 0.8 : -0.8), ROBOT_REST.y, ROBOT_REST.z), prev: V(), vel: V(), fist: V(), fistPrev: V(), palm: V(), follow: new Follower(), body: new ArmSolver(i ? 1 : -1), dir: V(0, 0.4, -1).normalize(), quat: new THREE.Quaternion(), target: V(), hold: 0, whoosh: 0, car: null, aimCar: null, seekCar: null, dwell: 0, aimFor: 0, contact: false }));
     this.shoulders = [V(-1.85, -1.25, 0.3), V(1.85, -1.25, 0.3)];
 
     // The player's own robot: full size on the title screen, a live hologram on the console in play
     this.selfSkeleton = createRigidSkeleton(BONES); this.selfPoser = new MechPoser(); this.selfPose = createPose();
     const selfGeo = buildMech('player');
     this.heroGlow = uniform(1); this.heroRoot = new THREE.Matrix4(); this.heroAt = { x: 0, z: -9, yaw: Math.PI - 0.35 }; this.wake = this.wakeTo = 1; this.wakeGlow = false; this.working = true; this.ear = EYE.clone();
-    const uber = createUber(detail, { glow: this.heroGlow }), uberMirror = createUber(detail, { mirror: true, glow: this.heroGlow }), K = assets.kuma, kumaMirror = createUber(detail, { maps: { color: K.maps.color, orm: K.maps.orm, uvScale: 0.1 }, mirror: true });
+    const uber = createUber(detail, { glow: this.heroGlow }), uberMirror = createUber(detail, { mirror: true, glow: this.heroGlow }), K = assets.arm, armMirror = createUber(detail, { maps: { uvScale: 1 }, mirror: true, detailScale: 1.1 });
     this.hero = createRigidMesh(selfGeo, uber, this.selfSkeleton);
     this.heroMirror = createRigidMesh(selfGeo, uberMirror, this.selfSkeleton); this.heroMirror.scale.y = -1; this.heroMirror.renderOrder = -20;
-    this.mini = createRigidMesh(selfGeo, createHologram({ opacity: 0.5, lines: 900 }), this.selfSkeleton); this.mini.renderOrder = 28;
+    this.mini = createRigidMesh(coarse(selfGeo, 0.09), createHologram({ opacity: 0.5, lines: 900 }), this.selfSkeleton); this.mini.renderOrder = 28;
     scene.add(this.hero, this.heroMirror); this.cab.add(this.mini);
-    this.heroArms = [-1, 1].map((i) => { // the same KUMA arms the pilot sees, fitted to the full-size robot
-      const real = new PilotArm(i, K.lods[0], armMat, 0.092), far = new PilotArm(i, K.lods[1], kumaMirror, 0.092), pivot = new THREE.Group(), flip = new THREE.Group(); pivot.matrixAutoUpdate = false; far.mesh.renderOrder = -20;
-      pivot.add(real.mesh); flip.scale.y = -1; const under = new THREE.Group(); under.matrixAutoUpdate = false; under.add(far.mesh); flip.add(under); scene.add(pivot, flip); real.high = far.high = 0; return { real, far, pivot, under, flip };
+    this.heroArms = [-1, 1].map((i) => { // the same arms the pilot sees, fitted to the full-size robot
+      const real = new PilotArm(i, K.lods[0], armMat, 0.84), far = new PilotArm(i, K.lods[1], armMirror, 0.84), pivot = new THREE.Group(), flip = new THREE.Group(); pivot.matrixAutoUpdate = false; far.mesh.renderOrder = -20;
+      pivot.add(real.mesh); flip.scale.y = -1; const under = new THREE.Group(); under.matrixAutoUpdate = false; under.add(far.mesh); flip.add(under); scene.add(pivot, flip); return { real, far, pivot, under, flip };
     });
     this.hangar = createHangar(scene, { detail, uber, uberMirror, assets });
 
@@ -82,7 +85,7 @@ export class Game {
     for (const o of this.energyFx) scene.add(o.mesh);
     this.fade = createFade(); this.cab.add(this.fade.mesh);
 
-    this.buildHud();
+    this.buildHud(); this.buildControls();
     this.guide = new Guide(this); this.cinema = new Cinema(this); this.scenes = store.get('scenes') !== '0'; this.launched = false; this.boot = 9;
     this.state = 'attract'; this.t = 0; this.timeScale = 1; this.slowFor = 0; this.warm = 0; this.paused = false;
     this.level = 0; this.best = +(store.get('best') || 0); this.score = 0;
@@ -101,18 +104,61 @@ export class Game {
     this.guidePanel = new TextPanel(1.02, 0.3, { px: 1050 }); add(this.guidePanel.mesh, 0, 0.475, -1.15, 0.3);
     this.guideBar = createBar(0.9, 0.012, [0.15, 0.85, 1], { segments: 1 }); add(this.guideBar.mesh, 0, 0.318, -1.1, 0.3); this.guideBar.mesh.visible = false;
     this.comboPanel = new TextPanel(0.34, 0.15, { px: 900 }); add(this.comboPanel.mesh, 0.5, 0.1, -1.15, 0, -0.35);
-    this.chips = [-1, 1].map((s) => { const p = new TextPanel(0.17, 0.042, { px: 2000 }); add(p.mesh, s * 0.575, -0.15, -0.63, -0.2, -s * 0.35); return p; });
+    this.chips = [-1, 1].map((s) => { const p = new TextPanel(0.17, 0.042, { px: 2000 }); add(p.mesh, s * 0.575, -0.111, -0.6285, -0.2, -s * 0.35); return p; });
     this.ring = createThreatRing(); add(this.ring.mesh, 0, 0, -1.3); this.ring.mesh.visible = false;
     this.ringLabel = new TextPanel(0.42, 0.07, { px: 1100 }); add(this.ringLabel.mesh, 0, 0, -1.29);
     const btn = (label, o, x, y, z, rx, ry = 0) => { const b = new PokeButton(label, o); add(b.group, x, y, z, rx, ry); return b; };
     this.btnA = btn('FIGHT', { w: 0.23, h: 0.095 }, -0.135, -0.14, -0.44, -0.3, 0.12);
     this.btnB = btn('HAND GUIDE', { w: 0.23, h: 0.095, accent: '#5fd0ff' }, 0.135, -0.14, -0.44, -0.3, -0.12);
-    this.btnC = btn('PAUSE', { w: 0.12, h: 0.045, accent: '#9fb4c2' }, -0.52, -0.355, -0.44, -1.05, 0.25);
-    this.btnD = btn('RECENTER', { w: 0.12, h: 0.045, accent: '#9fb4c2' }, 0.52, -0.355, -0.27, -1.05, -0.25);
+    this.btnC = btn('PAUSE', { w: 0.12, h: 0.045, accent: '#9fb4c2' }, -0.6, -0.394, -0.438, -1.05, 0.25);
+    this.btnD = btn('RECENTER', { w: 0.12, h: 0.045, accent: '#9fb4c2' }, 0.6, -0.394, -0.572, -1.05, -0.25);
     this.buttons = [this.btnA, this.btnB, this.btnC, this.btnD];
     this.panels = [this.enemyName, this.msg, this.guidePanel, this.comboPanel, ...this.chips, this.ringLabel];
     for (const p of [this.enemyName, this.msg, this.guidePanel, this.comboPanel, this.ringLabel]) { p.opacity.value = 0; p.show(false); }
     this.enemyBar.mesh.visible = false; this.msgT = 0;
+  }
+
+  // ------------------------------------------------------------------ cockpit controls
+  buildControls() {
+    const k = this.cockpit, saved = (id) => { try { return JSON.parse(store.get('ctl.' + id)); } catch { return null; } };
+    const C = this.controls = new Controls(k.spec, (id, v) => this.onControl(id, v), { power: 1, screens: k.monitors.map((m) => m.home) });
+    this.ventWait = this.hornWait = 0; this.tip = new TextPanel(0.2, 0.058, { px: 1700, order: 46 }); this.tip.opacity.value = 0; this.tip.show(false); this.cab.add(this.tip.mesh); this.panels.push(this.tip);
+    for (const s of C.switches.list) { if (saved(s.name) === false) { s.on = false; s.angle = 0.17; } } this.audio.setMusicOn(this.switchOn('MUSIC')); k.cabin.value = this.switchOn('CABIN') ? 1 : 0;
+    C.screens.forEach((p, i) => { const at = saved(p.id); if (Array.isArray(at) && at.length === 3 && at.every(Number.isFinite)) { p.set(_a.set(...at)); for (let n = 0; n < 60; n++) k.place(i, p.pos, 0.05); } });
+    this.input.onClick = () => { if (C.hot === null || this.cinema.active) return false; C.operate(C.hot, this.input.head.pos); return true; }; // a click on a control is never a punch, even while another control is still moving
+  }
+  switchOn(name) { return this.controls.switches.list.find((s) => s.name === name).on; }
+  get mode() { return POWER[this.controls.power.stop]; }
+  buzz(i, k = 0.4, ms = 25) { this.input.hands[i].pad?.hapticActuators?.[0]?.pulse?.(k, ms); }
+
+  onControl(id, v) {
+    const C = this.controls, i = C.hand.findIndex((s) => s.held?.id === id || (id === 'grab' && s.held?.id === v)); if (i >= 0) this.buzz(i, id === 'grab' ? 0.3 : 0.7, id === 'grab' ? 15 : 35);
+    if (id === 'grab') return this.audio.play('click', { gain: 0.35, rate: 0.7 });
+    if (id === 'screenL' || id === 'screenR') return store.set('ctl.' + id, JSON.stringify(v.toArray().map((x) => +x.toFixed(3))));
+    if (id === 'power') { this.audio.play('click', { gain: 0.8, rate: 0.8 }); return this.audio.play('charge', { gain: 0.22, rate: [1.4, 1, 0.7][v] }); }
+    if (id === 'vent') {
+      if (this.ventWait > 0 || this.paused) return this.audio.play('click', { gain: 0.6, rate: 0.5 });
+      this.ventWait = VENT.wait; this.energy = Math.min(ENERGY_MAX, this.energy + VENT.energy); this.stats.vents++; this.audio.play('whoosh', { gain: 1, rate: 0.55 }); this.audio.play('charge', { gain: 0.35 });
+      for (const s of [-1, 1]) this.fx.puff(_a.set(s * 1.15, EYE_HEIGHT - 0.35, -0.7), 7, { size: 0.8, speed: 1.6, life: 1.3, color: [0.75, 0.8, 0.84] }); return undefined;
+    }
+    if (id === 'horn') { // a challenge: an enemy that was biding its time attacks at once
+      if (this.hornWait > 0) return undefined; this.hornWait = HORN_WAIT; this.audio.play('horn', { gain: 0.8, rate: 1.25, vary: 0.02 }); this.stats.horns++; if (this.state === 'fight' && !this.paused && this.enemy.state === 'idle') { this.enemy.rest = Math.min(this.enemy.rest, 0.05); this.say('CHALLENGED', '', 0.8, '#ff9a3a'); } return undefined;
+    }
+    this.audio.play('click', { gain: 0.8 }); store.set('ctl.' + id, String(v)); if (id === 'MUSIC') this.audio.setMusicOn(v); return undefined;
+  }
+
+  updateControls(dt) {
+    const C = this.controls, k = this.cockpit, I = this.input, desk = I.mode === 'desktop', enabled = !this.cinema.active && this.boot > 0.9 && !this.arm.some((a) => a.car);
+    this.ventWait = Math.max(0, this.ventWait - dt * (this.paused ? 0 : 1)); this.hornWait = Math.max(0, this.hornWait - dt);
+    const tips = I.hands.map((h) => (h.tracked && !h.fist && h.speed < 0.9 && h.curls[0] < 0.4 && h.curls[2] + h.curls[3] > 0.6 ? h.pos[9] : null));
+    C.update(I.hands, dt, { enabled, tips, ray: desk ? I.ray : null }); const J = C.job; I.desk.use = J ? { i: J.hand, p: J.c.grip(_a).clone(), poke: J.sw !== undefined } : null;
+    k.pose(C, this.ventWait > 0 ? 0.05 : 1.3 + Math.sin(U.time.value * 4) * 0.25); C.screens.forEach((p, i) => k.place(i, p.pos, dt));
+    k.cabin.value = damp(k.cabin.value, this.switchOn('CABIN') ? 1 : 0, 7, dt); U.lamps.value = damp(U.lamps.value, this.switchOn('LIGHTS') && this.boot > 1 && this.state !== 'lost' ? 1 : 0, 9, dt); k.wiper(this.paused ? 0 : dt, this.switchOn('WIPERS') && this.boot > 1);
+    // A small note at whatever a hand is about to use
+    const h = C.hot, s = typeof h === 'number' ? C.switches.list[h] : null, show = h !== null && enabled; this.tip.show(show); if (!show) return;
+    const wait = Math.ceil(this.ventWait), text = s ? [s.name, s.on ? 'On' : 'Off'] : h === 'globe' ? ['YOUR ROBOT', 'Swipe to spin'] : { power: ['POWER: ' + this.mode.label, ['Hits harder, takes more', 'Balanced', 'Takes less, charges faster'][C.power.stop]], vent: ['VENT', wait ? `Ready in ${wait} s` : `Pull for ${VENT.energy} energy`], horn: ['HORN', 'Pull to provoke an attack'] }[h.id] || ['SCREEN', desk ? 'Drag to move' : 'Close your hand to move'];
+    _a.copy(s ? s.pivot : h === 'globe' ? C.globe.at : h.grip(_b)); _a.y += s ? 0.055 : h.size ? -0.115 : h === 'globe' ? 0.11 : h.id === 'horn' ? -0.085 : 0.075; this.tip.mesh.position.copy(_a).multiplyScalar(0.97); this.tip.mesh.quaternion.setFromRotationMatrix(_m.lookAt(I.head.pos, _a, _c.set(0, 1, 0)));
+    this.tip.set(text.join('|'), (c, w, hh) => { plate(c, 4, 4, w - 8, hh - 8, { fill: 'rgba(5,10,14,.92)', stroke: '#5fd0ff', cut: 18, lw: 4 }); c.fillStyle = '#fff'; fitText(c, text[0], FONT, hh * 0.4, w * 0.86, '700'); c.fillText(text[0], w / 2, hh * 0.33); c.fillStyle = '#9fdcf2'; fitText(c, text[1], FONT, hh * 0.3, w * 0.88, '500'); c.fillText(text[1], w / 2, hh * 0.71); });
   }
 
   say(title, sub = '', secs = 1.6, color = '#ffffff') {
@@ -129,11 +175,12 @@ export class Game {
 
   // ------------------------------------------------------------------ states
   go(state) { this.state = state; this.t = 0; }
-  resetStats() { this.stats = { hits: 0, blocks: 0, parries: 0, dodges: 0, carHits: 0, blastHits: 0, overdrives: 0, maxCombo: 0, time: 0 }; }
+  resetStats() { this.stats = { hits: 0, blocks: 0, parries: 0, dodges: 0, carHits: 0, blastHits: 0, overdrives: 0, vents: 0, horns: 0, maxCombo: 0, time: 0 }; }
 
   enterAttract() {
     this.conceal();
     if (this.cinema.active) { this.cinema.done = null; this.cinema.finish(); }
+    U.lamps.value = 0; this.controls.release();
     this.go('attract'); this.wake = this.wakeTo = 1; this.heroGlow.value = 1; this.working = true; this.boot = 9; this.guide.stop(); this.enemy.hide(); this.threat = null; this.cab.visible = false; this.showHero(true); this.hangar.group.visible = true; this.cars.resetAll();
     this.rig.remove(this.camera); this.scene.add(this.camera); this.audio.setMusic(0); this.fade.k.value = 0; this.paused = false; this.timeScale = 1;
     this.clearAction();
@@ -218,7 +265,7 @@ export class Game {
     for (const s of [...this.shots, this.enemyOrb]) { s.live = false; s.mesh.visible = false; } [...this.trails, ...this.vortices].forEach((t) => { t.mesh.visible = false; }); this.threat = null; this.slowFor = 0;
   }
   addCombo() { this.combo++; this.comboT = 2; this.stats.maxCombo = Math.max(this.stats.maxCombo, this.combo); this.stats.hits++; }
-  hurtEnemy(dmg, at, force, zone) { const d = this.enemy.damage(dmg, at, force, zone); if (d) this.overdrive = Math.min(OVERDRIVE_MAX, this.overdrive + d * 0.6); return d; }
+  hurtEnemy(dmg, at, force, zone) { const d = this.enemy.damage(dmg * this.mode.deal, at, force, zone); if (d) this.overdrive = Math.min(OVERDRIVE_MAX, this.overdrive + d * 0.6); return d; }
 
   // ------------------------------------------------------------------ enemy events
   onTelegraph(kind, dur, side) {
@@ -244,7 +291,7 @@ export class Game {
   }
   hurtPlayer(d, k) {
     this.alarm = Math.max(this.alarm, k); this.shake = Math.max(this.shake, k); if (k > 0.5) this.combo = 0;
-    this.hp = Math.max(0, this.hp - d); if (this.hp === 0 && this.state === 'fight') this.lose();
+    this.hp = Math.max(0, this.hp - d * this.mode.take); if (this.hp === 0 && this.state === 'fight') this.lose();
   }
   onOrb(p) { const o = this.enemyOrb; o.live = true; o.deflected = false; o.t = 0; o.pos.copy(p); o.vel.subVectors(_a.set(0, EYE_HEIGHT - 0.15, -0.9), p).divideScalar(1.05); this.audio.play('blast', { gain: 0.6, rate: 0.6, pos: this.rel(p) }); this.threat = { kind: 'orb', t: 0, dur: 0.95, x: 0, y: 0 }; return null; }
 
@@ -259,7 +306,8 @@ export class Game {
     if (this.state === 'attract') { this.updateHero(dt); this.updateAttract(dt); this.cars.update(g); this.fx.update(g); this.updateBlobs(); return; }
 
     if (this.needCalibrate && (this.input.mode === 'desktop' || this.input.head.pos.lengthSq() > 0.0001)) { this.input.calibrate(); this.needCalibrate = false; }
-    this.updateArms(dt, g);
+    this.updateControls(dt);
+    this.updateArms(dt);
     this.flow(dt);
     if (this.canFight()) this.combat(dt, g); else { this.tractors.forEach((t) => t.hide()); this.palmOrbs.forEach((o) => { o.mesh.visible = false; }); this.vortices.forEach((v) => { v.mesh.visible = false; }); this.guard = false; }
     if (g > 0) { this.guide.update(g); this.enemy.update(g, { canAttack: this.state === 'fight' && this.lostT < 1.2, playerHoldsCar: this.arm.some((a) => a.car) }); this.cars.update(g); this.updateShots(g); this.fx.update(g); }
@@ -290,12 +338,16 @@ export class Game {
 
   updateArms(dt) {
     this.input.hands.forEach((h, i) => {
-      const a = this.arm[i], s = i ? 1 : -1;
-      if (h.tracked) { a.filter.filter(h.wrist, dt, _a); pilotToRobot(_a, a.target); a.idle = 0; }
-      else { a.filter.reset(); a.idle = (a.idle || 0) + dt; if (a.idle > 0.4) a.target.lerp(_a.set(s * 0.95, -1.5, -2.0), 1 - Math.exp(-dt * 2)); }
+      const a = this.arm[i], s = i ? 1 : -1, glide = (r) => 1 - Math.exp(-dt * r);
+      const busy = this.controls.busy(i); a.hold = busy ? 1 : Math.max(0, a.hold - dt * 3); // while the pilot works a control the robot's arm waits where it was, then eases back in step
+      if (h.tracked) {
+        a.body.update(this.input.head.pos, h.wrist, h.quat[0], dt); a.idle = 0;
+        if (!busy) { const in1 = 1 - a.hold * 0.97; a.target.lerp(pilotToRobot(h.wrist, _a), in1); a.dir.lerp(pilotDirToRobot(a.body.dir, _a), glide(30) * in1).normalize(); a.quat.slerp(h.quat[0], glide(45) * in1); }
+      }
+      else { a.body.reset(); a.idle = (a.idle || 0) + dt; if (a.idle > 0.4) { a.target.lerp(_a.set(s * 0.95, -1.5, -2.0), glide(2)); a.dir.lerp(_a.set(-s * 0.25, 0.35, -1).normalize(), glide(2)).normalize(); } }
       if (this.beamT > 0) a.target.lerp(_a.set(s * 0.55, -0.35, -3.0), 0.9);
       a.prev.copy(a.wrist);
-      a.wrist.lerp(a.target, 1 - Math.exp(-dt * 27)); // a touch of mass, still under two frames of lag
+      a.wrist.copy(a.follow.update(a.target, dt)); // a touch of mass, but no lag behind a steady movement
       // Fist centre in world space, stopped by the enemy's armour
       a.fistPrev.copy(a.fist);
       _b.subVectors(h.pos[11], h.pos[0]).multiplyScalar(HAND_SCALE * 0.95);
@@ -303,9 +355,9 @@ export class Game {
       _c.copy(a.fist); this.enemy.pushOut(_c, FIST_RADIUS * 0.8); a.wrist.add(_c.sub(a.fist)); // visual only
       a.vel.subVectors(a.wrist, a.prev).divideScalar(Math.max(dt, 1e-3));
       a.palm.copy(h.normal).multiplyScalar(0.3).add(_b.multiplyScalar(0.6)).add(a.wrist).add(EYE);
-      this.robots[i].update(h, a.wrist, HAND_SCALE, this.shoulders[i]);
+      this.robots[i].drive(h, a.wrist, a.quat, HAND_SCALE, this.shoulders[i], a.dir);
       this.gloves[i].mesh.visible = h.tracked || h.lostFor < 0.25;
-      if (h.tracked) this.gloves[i].update(h, h.wrist, 1);
+      if (h.tracked) this.gloves[i].update(h, _w.copy(h.wrist).add(this.controls.hand[i].snap), a.body);
       this.audio.setServo(i, this.paused ? 0 : a.vel.length());
     });
   }
@@ -332,11 +384,11 @@ export class Game {
   combat(dt, g) {
     const { left, right, head, hands } = this.input, e = this.enemy;
     // Guard
-    const guard = this.beamT <= 0 && !this.arm.some((a) => a.car) && isGuard(left, right, head.pos);
+    const guard = this.beamT <= 0 && !this.arm.some((a) => a.car) && !this.controls.busy(0) && !this.controls.busy(1) && isGuard(left, right, head.pos);
     if (guard) { if (!this.guard && this.guardOff > 0.12) { this.guardAge = 0; this.audio.play('charge', { gain: 0.25, rate: 1.5 }); } this.guard = true; this.guardAge += g; this.guardOff = 0; }
     else { this.guardOff += dt; if (this.guardOff > 0.12) this.guard = false; }
 
-    this.energy = Math.min(ENERGY_MAX, this.energy + g * 5);
+    this.energy = Math.min(ENERGY_MAX, this.energy + g * this.mode.charge);
     if ((this.comboT -= g) <= 0) this.combo = 0;
 
     // Overdrive
@@ -347,7 +399,7 @@ export class Game {
 
     hands.forEach((h, i) => {
       const a = this.arm[i], ev = this.events[i], r = ev.update(h, head.pos, dt), s = i ? 1 : -1;
-      a.whoosh = Math.max(0, a.whoosh - dt);
+      a.whoosh = Math.max(0, a.whoosh - dt); if (this.controls.busy(i)) { a.aimCar = a.seekCar = null; a.dwell = 0; this.palmOrbs[i].mesh.visible = this.vortices[i].mesh.visible = false; return; }
       if (r.punching && a.whoosh === 0) { a.whoosh = 0.4; this.audio.play('whoosh', { gain: 0.35 + r.punchSpeed * 0.1, rate: 0.9 }); }
 
       // Punch contact, swept so fast fists cannot pass through
@@ -383,7 +435,7 @@ export class Game {
     const p = _a.copy(at).add(_b.set(0, 0, -0.35)).clone();
     this.hurtEnemy(dmg, at, blocked ? k * 0.25 : k, zone);
     if (blocked) { this.audio.play('clang', { gain: 0.8 }); this.fx.star(p, 1.6, [0.7, 0.85, 1], 0.12); this.fx.spark(p, 18, { color: [0.8, 0.85, 1], speed: 7 }); this.fx.flashLight(p, [0.6, 0.8, 1], 3, 0.14); this.combo = 0; return; }
-    this.addCombo(); this.energy = Math.min(ENERGY_MAX, this.energy + 6);
+    this.addCombo(); this.buzz(i, Math.min(1, k), 45); this.energy = Math.min(ENERGY_MAX, this.energy + 6); this.arm[i].follow.kick(_b.set((Math.random() - 0.5) * 3, 1.5, 7 * k)); // recoil runs back up the arm
     const big = speed > 2.4 || zone === 'head';
     this.audio.play(big ? 'heavy' : 'punch', { gain: 0.75 + k * 0.25 }); this.audio.play('clang', { gain: 0.35 * k });
     this.fx.hit(p, big ? Math.max(k, 0.8) : k * 0.7);
@@ -497,7 +549,7 @@ export class Game {
   }
   updateMini() {
     this.selfFromPilot(); const P = this.selfPose;
-    this.selfPoser.solve(P); this.selfPoser.write(this.selfSkeleton, _m.makeScale(0.032, 0.032, 0.032).setPosition(0.53, -0.4, -0.47));
+    this.selfPoser.solve(P); this.selfPoser.write(this.selfSkeleton, _m.makeRotationY(this.controls.globe.yaw).scale(_a.setScalar(0.021)).setPosition(...this.cockpit.spec.globe));
   }
 
   /** The full-size robot: parked under the gantry before the fight, or copying the pilot in fight cinematics. */
@@ -516,7 +568,7 @@ export class Game {
       if (this.state === 'won') { const k = clamp((this.t - 0.3) / 0.7, 0, 1), e = k * k * (3 - 2 * k); P.hands[1].lerp(_a.set(1.15, 6.7, -0.5), e); P.handDir[1].lerp(_b.set(0.05, 1, -0.1), e).normalize(); P.torsoRot.y += 0.12 * e; P.headRot.x += 0.16 * e; } // fist to the sky
     }
     this.selfPoser.solve(P); this.selfPoser.write(this.selfSkeleton, this.heroRoot);
-    this.heroArms.forEach((a, i) => { // KUMA arms take over from the hologram's simple ones
+    this.heroArms.forEach((a, i) => { // the modelled arms take over from the hologram's simple ones
       const B = this.selfSkeleton.bones; B[BONE.UARM[i]].matrixWorld.copy(GONE); B[BONE.FARM[i]].matrixWorld.copy(GONE);
       _q.setFromUnitVectors(FWD, _a.copy(P.handDir[i]).normalize()); const J = this.selfPoser.joints, hand = _b.copy(P.hands[i]).addScaledVector(_a, -0.12);
       for (const x of [a.real, a.far]) x.update(J.shoulder[i], hand, _q); for (const x of [a.pivot, a.under]) { x.matrix.copy(this.heroRoot); x.matrixWorldNeedsUpdate = true; }
@@ -596,7 +648,7 @@ export class Game {
     }
     [G.demoL, G.demoR].forEach((d, i) => {
       const gh = this.ghosts[i]; gh.mesh.visible = gp && d.on && this.state === 'guide';
-      if (gh.mesh.visible) { const J = this.ghostJoints[i]; poseHand(J, i ? 'right' : 'left', d.pos, d.quat, d.pose); gh.update(J, d.pos, 1); }
+      if (gh.mesh.visible) { const J = this.ghostJoints[i]; poseHand(J, i ? 'right' : 'left', d.pos, d.quat, d.pose); gh.update(J, d.pos); }
     });
 
     // Buttons
@@ -613,7 +665,7 @@ export class Game {
     k.uTarget.value = damp(k.uTarget.value, on ? e.hp / e.hpMax : 0, 8, dt); k.uWind.value = damp(k.uWind.value, th ? clamp(th.t / th.dur, 0.15, 1) : 0, 10, dt); k.uCrack.value = clamp((70 - this.hp) / 70, 0, 1) * 0.98;
     const S = k.sys.array, v = [clamp(this.arm[0].vel.length() / 9, 0.06, 1), clamp(this.arm[1].vel.length() / 9, 0.06, 1), this.energy / ENERGY_MAX, this.guard ? 1 : 0.12, this.overdrive / OVERDRIVE_MAX, this.input.hands.filter((h) => h.tracked).length / 2];
     for (let i = 0; i < 6; i++) S[i] = damp(S[i], v[i], 9, dt);
-    k.status(...(this.state === 'lost' ? ['OFFLINE', '#ff4a2a'] : this.beamT > 0 ? ['OVERDRIVE', '#ffd34d'] : this.hp < 30 ? ['CRITICAL', '#ff4a2a'] : this.guard ? ['GUARD UP', '#5fe0ff'] : this.state === 'fight' ? ['COMBAT', '#ffb01c'] : this.state === 'guide' ? ['TRAINING', '#5fe0ff'] : this.state === 'boot' ? ['STARTING', '#ffb01c'] : ['READY', '#5fe0ff']));
+    k.status(...(this.state === 'lost' ? ['OFFLINE', '#ff4a2a'] : this.beamT > 0 ? ['OVERDRIVE', '#ffd34d'] : this.hp < 30 ? ['CRITICAL', '#ff4a2a'] : this.guard ? ['GUARD UP', '#5fe0ff'] : this.state === 'fight' ? ['COMBAT', '#ffb01c'] : this.state === 'guide' ? ['TRAINING', '#5fe0ff'] : this.state === 'boot' ? ['STARTING', '#ffb01c'] : ['READY', '#5fe0ff']), `Power ${this.mode.label.toLowerCase()}${this.ventWait > 0 ? `   Vent ${Math.ceil(this.ventWait)} s` : ''}`);
     const note = { enter: ['CLOSING', '#ffb01c'], taunt: ['CLOSING', '#ffb01c'], windup: ['ATTACK', '#ff4a2a'], strike: ['ATTACK', '#ff4a2a'], block: ['BLOCKING', '#8fe3ff'], stunned: ['STUNNED', '#5fff9a'], ko: ['DOWN', '#8fa3b0'] }[e.state] || ['TRACKING', '#cfe6f2'];
     on ? k.target(e.o.name, ...note) : k.target('NO CONTACT', '', '#8fa3b0'); k.update(dt, this.boot > 0.8 ? 1 : 0);
   }

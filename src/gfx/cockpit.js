@@ -1,11 +1,12 @@
 // The pilot's cockpit in pilot space (origin = eye point, -Z forward, metres, true human scale).
-// The shell is a baked model (scripts/cockpit-shell.mjs); this file adds what moves or lives: screens, dials, glass, monitor arms, shield.
+// The cab itself is modelled and lit in Blender (art/blender/cockpit.py). This file adds what moves or lives: controls, screens, dials, glass, monitor arms, shield.
 import * as THREE from 'three/webgpu';
-import { uniform, uniformArray, vec2, vec3, float, mix, uv, attribute, smoothstep, abs, length, Fn, sin, step, fract, atan, dot, max, mod, texture, floor, exp, clamp, vec4 } from 'three/tsl';
+import { uniform, uniformArray, vec2, vec3, float, mix, uv, smoothstep, abs, length, Fn, sin, step, fract, atan, dot, max, mod, texture, floor, exp, clamp, vec4, acos, select } from 'three/tsl';
 import { Builder } from './builder.js';
 import { createUber, U } from './materials.js';
 import { createDropTexture, createCrackTexture } from './textures.js';
 import { ServiceArm } from './arm.js';
+import { createRigidMesh, createRigidSkeleton } from './mech.js';
 import { FONT, FONT_TITLE, fitText } from './hud.js';
 
 const V = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z), MAX_BLIPS = 10;
@@ -21,13 +22,24 @@ class Lettering {
 
 export function createCockpit(detail, assets) {
   const group = new THREE.Group(), shaker = new THREE.Group(); group.add(shaker);
-  const alarm = uniform(0), power = uniform(1), screens = uniform(1), T = U.time;
+  const alarm = uniform(0), power = uniform(1), screens = uniform(1), cabin = uniform(1), T = U.time;
 
-  // ---- shell, lit by its bake: white and cyan lamps in normal running, red ones in an alarm
-  const light = attribute('aLight', 'vec3'), pulse = sin(T.mul(9)).mul(0.3).add(0.85);
-  const lamps = mix(light.mul(power.mul(1.7)), vec3(2.6, 0.16, 0.05).mul(dot(light, vec3(0.4))).mul(pulse), clamp(alarm, 0, 1).mul(0.85));
-  const mat = createUber(detail, { wet: 0, detailScale: 2.2, shade: 0.06, baked: lamps, glow: mix(vec3(power), vec3(1.5, 0.3, 0.2).mul(pulse), clamp(alarm, 0, 1).mul(0.6)) });
-  const hull = new THREE.Mesh(assets.cockpit.lods[0], mat); hull.frustumCulled = false; shaker.add(hull);
+  // ---- the cab, lit by its light map: warm lamps and cyan strips in normal running, red in an alarm
+  const model = assets.cockpit, spec = model.meta.controls, BONES = 9, TAGS = 10, pulse = sin(T.mul(9)).mul(0.3).add(0.85);
+  const lamps = (lm) => { const l = lm.rgb.mul(lm.rgb).mul(model.meta.lightMax); return mix(l.mul(power).mul(mix(vec3(0.05, 0.09, 0.13), vec3(1.7), cabin)), vec3(2.6, 0.16, 0.05).mul(dot(l, vec3(0.4))).mul(pulse), clamp(alarm, 0, 1).mul(0.85)); };
+  const tags = uniformArray(new Array(TAGS).fill(1), 'float'), lift = uniformArray(new Array(BONES).fill(0), 'float');
+  const look = { soft: true, wet: 0, detailScale: 2.2, shade: 0.06, maps: { uvScale: 1, light: model.light }, light: lamps, tags, glow: mix(vec3(power), vec3(1.5, 0.3, 0.2).mul(pulse), clamp(alarm, 0, 1).mul(0.6)) };
+  const hull = new THREE.Mesh(model.lods[0], createUber(detail, look)); hull.frustumCulled = false; shaker.add(hull);
+  // moving parts: one mesh, one bone per control
+  const rig = createRigidSkeleton(BONES), parts = createRigidMesh(model.lods[1], createUber(detail, { ...look, lift }), rig), _r = new THREE.Matrix4(), _o = V(); shaker.add(parts);
+  const turn = (bone, pivot, rx, ry = 0, y = 0) => { const m = rig.bones[bone].matrixWorld; _o.set(...pivot); m.makeRotationX(rx); if (ry) m.multiply(_r.makeRotationY(ry)); m.setPosition(_o.clone().sub(_o.applyMatrix4(m))); if (y) m.elements[13] += y; return m; };
+  /** Draws the controls as they stand. c: Controls (src/game/controls.js). lights: brightness for the vent lamp. */
+  const pose = (c, vent) => {
+    turn(spec.power.bone, spec.power.pivot, c.power.angle); turn(spec.vent.bone, spec.vent.pivot, c.vent.angle); rig.bones[spec.horn.bone].matrixWorld.makeTranslation(c.horn.pos.x - c.horn.home.x, c.horn.pos.y - c.horn.home.y, c.horn.pos.z - c.horn.home.z);
+    c.switches.list.forEach((s, i) => { turn(s.bone, spec.switches[i].pivot, s.angle, 0, -s.dip * 0.002); tags.array[s.tag] = s.on ? 1 + s.glow : 0.06 + s.glow * 0.5; lift.array[s.bone] = s.glow * 0.5; });
+    for (let i = 0; i < 3; i++) tags.array[spec.power.tag + i] = c.power.stop === i ? 1.5 : 0.07; tags.array[spec.vent.tag] = vent; tags.array[9] = cabin.value;
+    lift.array[spec.power.bone] = c.power.glow; lift.array[spec.vent.bone] = c.vent.glow; lift.array[spec.horn.bone] = c.horn.glow;
+  };
 
   // ---- two live dials: hull integrity and energy
   const lensGlare = (q) => smoothstep(0.35, 0, abs(q.x.add(q.y.mul(0.6)).add(0.55))).mul(smoothstep(1, 0.7, length(q))).mul(0.035);
@@ -57,7 +69,7 @@ export function createCockpit(detail, assets) {
     const x = uv().x, cell = step(0.14, fract(x.mul(30))).mul(step(0.12, uv().y)).mul(step(uv().y, 0.88)), lit = step(x, uOver).mul(cell), full = step(0.995, uOver);
     return vec3(0.012, 0.011, 0.008).add(vec3(0.05, 0.03, 0.008).mul(cell)).add(mix(vec3(1.1, 0.35, 0.04), vec3(1.6, 0.9, 0.16), x).mul(lit).mul(mix(float(0.8), sin(T.mul(12)).mul(0.5).add(1.3), full))).mul(power);
   })();
-  const over = new THREE.Mesh(new THREE.PlaneGeometry(0.62, 0.017), om); over.position.set(0, -0.3508, -0.6378); over.rotation.x = -1.0; shaker.add(over);
+  const over = new THREE.Mesh(new THREE.PlaneGeometry(0.62, 0.017), om); over.position.set(0, -0.3508, -0.6378); over.rotation.x = -1.0; over.translateZ(0.0035); shaker.add(over);
 
   // ---- screens. All share one look: scan lines, a rolling refresh band, and a switch-on sweep.
   const crt = (c, on) => { const y = uv().y; return c.mul(sin(y.mul(420)).mul(0.1).add(0.9)).mul(smoothstep(0.12, 0, abs(fract(y.add(T.mul(0.13))).sub(0.5))).mul(0.12).add(1)).mul(step(abs(y.sub(0.5)), on.mul(0.52))).mul(mix(float(6), float(1), smoothstep(0.1, 0.7, on))).add(vec3(0.008, 0.012, 0.016)); };
@@ -78,7 +90,7 @@ export function createCockpit(detail, assets) {
     c = c.add(mix(cyan, red, uThreat).mul(smoothstep(0.03, 0, abs(y.sub(wave))).mul(inB).mul(1.3))).add(cyan.mul(smoothstep(0.006, 0, abs(y)).mul(inB).mul(0.2)));
     return c.add(texture(mainText.tex, uv()).rgb.mul(1.15));
   }, screens);
-  mainScreen.position.set(0, -0.53, -0.612); mainScreen.rotation.x = -0.42; mainScreen.translateZ(0.0045); shaker.add(mainScreen);
+  mainScreen.position.set(0, -0.53, -0.612); mainScreen.rotation.x = -0.42; mainScreen.translateZ(0.0095); shaker.add(mainScreen);
 
   // Left arm: target analysis. Right arm: this robot's systems.
   const targetText = new Lettering(768, 480), uWind = uniform(0);
@@ -106,9 +118,9 @@ export function createCockpit(detail, assets) {
   const monitors = [-1, 1].map((s) => {
     const root = new THREE.Matrix4().makeRotationY(s > 0 ? 0.5 : Math.PI - 0.5).setPosition(s * 0.52, 0.462, -0.47), arm = new ServiceArm(armGeo, armMat, root, 0.0115); arm.mesh.frustumCulled = false;
     const solve = (to) => { arm.speed = 40; for (let i = 0; i < 160; i++) arm.reach(to, 0.05, 1); return [...arm.angles]; };
-    const stowed = solve(V(s * 0.6, 0.31, -0.3)), ready = solve(V(s * 0.475, 0.155, -0.545));
+    const home = V(s * 0.475, 0.155, -0.545), stowed = solve(V(s * 0.6, 0.31, -0.3)), ready = solve(home);
     const holder = new THREE.Group(), face = s < 0 ? targetScreen() : sysScreen(); face.position.z = 0.0006; holder.add(new THREE.Mesh(frameGeo, frameMat), face); shaker.add(arm.mesh, holder);
-    return { arm, holder, stowed, ready, k: 1, moving: true };
+    return { arm, holder, stowed, ready, home, k: 1, moving: true };
   });
   const eye = V(), up = V(0, 1, 0), _d = V(), _mm = new THREE.Matrix4();
   const aim = (m) => { _d.subVectors(eye, m.arm.tip).normalize(); m.holder.position.copy(m.arm.tip).addScaledVector(_d, 0.036); m.holder.quaternion.setFromRotationMatrix(_mm.lookAt(eye, m.arm.tip, up)); };
@@ -118,11 +130,21 @@ export function createCockpit(detail, assets) {
   pane([[-0.76, -0.46, -0.728], [0.76, -0.46, -0.728], [0.635, 0.5, -0.592], [-0.635, 0.5, -0.592]], [[0, 0], [1.52, 0], [1.4, 1], [0.12, 1]]);
   for (const s of [-1, 1]) pane([[s * 0.785, -0.42, -0.7], [s * 0.8, -0.42, 0.42], [s * 0.69, 0.5, 0.4], [s * 0.645, 0.5, -0.57]], [[2, 0], [3.1, 0], [3.1, 1], [2.1, 1]]);
   gg.setAttribute('position', new THREE.Float32BufferAttribute(gp, 3)); gg.setAttribute('uv', new THREE.Float32BufferAttribute(gu, 2)); gg.setIndex(gi);
-  const drops = createDropTexture(), cracks = createCrackTexture(), uCrack = uniform(0), uRain = uniform(1);
+  const drops = createDropTexture(), cracks = createCrackTexture(), uCrack = uniform(0), uRain = uniform(1), uWipe = uniform(new THREE.Vector2(9, 1)), uWipeOn = uniform(1), SWEEP = { angle: 1.5, time: 0.95, every: 4.4 };
+  let wipeT = 3, wipeDir = 1;
+  /** The blade crosses the windscreen now and then. Drops gather again behind it. */
+  const wiper = (dt, on) => {
+    uWipeOn.value += ((on ? 1 : 0) - uWipeOn.value) * Math.min(1, dt * (on ? 3 : 0.35)); if (on || wipeT < SWEEP.time) wipeT += dt; if (on && wipeT > SWEEP.every) { wipeT = 0; wipeDir = -wipeDir; }
+    const k = Math.min(1, wipeT / SWEEP.time), a = -wipeDir * SWEEP.angle * Math.cos(k * Math.PI); uWipe.value.set(wipeT, wipeDir);
+    const m = rig.bones[spec.wiper.bone].matrixWorld, q = spec.wiper.tilt; _o.set(...spec.wiper.pivot); m.makeRotationX(q).multiply(_r.makeRotationZ(-a)).multiply(_r.makeRotationX(-q)); m.setPosition(_o.clone().sub(_o.applyMatrix4(m))); return k < 1;
+  };
   const glassMat = new THREE.MeshBasicNodeMaterial({ transparent: true, depthWrite: false, side: THREE.DoubleSide, fog: false });
   const water = Fn(() => {
     const p = uv(), front = step(p.x, 1.6), c = p.sub(vec2(0.76, 0.52)).mul(vec2(1, 1.15));
-    const clear = mix(float(0.62), smoothstep(0.26, 0.66, length(c)).mul(0.9), front); // wipers keep the view of the fight clean
+    // Seconds since the blade last passed this spot: its angle over time is a cosine, so the moment it passed is an arc cosine
+    const w = vec2(p.x.sub(0.76), p.y.mul(0.97).sub(0.03)).toVar(), passed = acos(clamp(atan(w.x, w.y).mul(uWipe.y).negate().div(SWEEP.angle), -1, 1)).mul(SWEEP.time / Math.PI), age0 = uWipe.x.sub(passed).toVar();
+    const since = select(age0.lessThan(0), age0.add(SWEEP.every), age0), dry = float(1).sub(uWipeOn.mul(smoothstep(0.76, 0.735, length(w))).mul(smoothstep(4.6, 0.3, since)));
+    const clear = mix(float(0.62), smoothstep(0.2, 0.62, length(c)).mul(0.6).add(0.34).mul(dry), front); // even without wipers the middle stays thin enough to fight through
     const A = texture(drops, p.mul(3.1)).toVar(), age = fract(A.w.mul(7).add(T.mul(0.09))), ma = A.z.mul(smoothstep(0, 0.08, age)).mul(smoothstep(1, 0.6, age));
     const col = floor(p.x.mul(26)), h = fract(sin(col.mul(91.7)).mul(437.5)), B = texture(drops, vec2(p.x.mul(2.3), p.y.mul(0.8).add(T.mul(h.mul(0.22).add(0.07))).add(h))).toVar(), mb2 = B.z.mul(step(0.55, h));
     const pick = step(ma, mb2), n = mix(A.xy, B.xy, pick).mul(2).sub(1), m = max(ma, mb2.mul(0.9)).mul(clear).mul(uRain);
@@ -154,13 +176,13 @@ export function createCockpit(detail, assets) {
 
   // ---- updates
   const put = (i, x, z, hot) => { const b = blips.array[i], d = Math.hypot(x, z), r = Math.sqrt(Math.min(1, d / 48)) * 0.85, a = Math.atan2(x, -z), on = Math.abs(a) < 0.95 && d < 48 ? 1 : 0; b.set(Math.sin(a) * r, Math.cos(a) * r, on, hot); };
-  const status = (state, color) => mainText.set(state, (x) => {
+  const status = (state, color, mode) => mainText.set(state + mode, (x) => {
     x.fillStyle = '#7fd3ef'; x.font = `700 34px ${FONT}`; x.fillText('RADAR', 26, 40); x.textAlign = 'right'; x.fillText('48 m', 548, 40); x.textAlign = 'left';
     x.fillStyle = '#8fb4c6'; x.fillText('REACTOR', 598, 252); x.fillStyle = color; fitText(x, state, FONT_TITLE, 74, 390); x.fillText(state, 598, 92); x.fillRect(598, 142, 390, 5);
-    x.fillStyle = '#5b7482'; x.font = `500 32px ${FONT}`; x.fillText('Mk 1 siege frame', 598, 178);
+    x.fillStyle = '#5b7482'; x.font = `500 32px ${FONT}`; x.fillText(mode, 598, 178);
   });
   const target = (name, note, color) => targetText.set(name + note, (x, w) => { x.fillStyle = '#ff9a5a'; x.font = `700 36px ${FONT}`; x.fillText('TARGET', 46, 48); x.fillStyle = '#fff'; fitText(x, name, FONT_TITLE, 84, w - 92); x.fillText(name, 46, 126); x.fillStyle = color; x.textAlign = 'right'; x.font = `700 40px ${FONT}`; x.fillText(note, w - 46, 48); });
-  status('READY', '#5fe0ff'); target('NO CONTACT', '', '#8fa3b0');
+  status('READY', '#5fe0ff', ''); target('NO CONTACT', '', '#8fa3b0');
 
   /** Per-frame animation. unfold 0..1 folds the monitor arms away or brings them out. */
   const update = (dt, unfold = 1) => {
@@ -170,6 +192,8 @@ export function createCockpit(detail, assets) {
       for (let i = 0; i < m.ready.length; i++) { const lag = Math.min(1, Math.max(0, m.k * 1.5 - i * 0.07)), e = lag * lag * (3 - 2 * lag); m.arm.angles[i] = m.stowed[i] + (m.ready[i] - m.stowed[i]) * e; } m.arm.solve(); aim(m);
     }
   };
+  /** Puts a monitor somewhere new. The arm follows at once, and unfolds to there from then on. */
+  const place = (i, p, dt) => { const m = monitors[i]; if (m.moving || (m.arm.tip.distanceToSquared(p) < 1e-7)) return; m.arm.speed = 14; m.arm.reach(p, dt, 4); m.ready = [...m.arm.angles]; aim(m); };
   update(0);
-  return { group, shaker, hull, glass, monitors, alarm, power, screens, uHull, uEnergy, uOver, uThreat, uLoad, uTarget, uWind, uCrack, uRain, sys, put, status, target, update, shield, uShield, uShieldHit, uParry, uHitAt };
+  return { spec, pose, place, cabin, uWipe, uWipeOn, wiper, group, shaker, hull, glass, monitors, alarm, power, screens, uHull, uEnergy, uOver, uThreat, uLoad, uTarget, uWind, uCrack, uRain, sys, put, status, target, update, shield, uShield, uShieldHit, uParry, uHitAt };
 }

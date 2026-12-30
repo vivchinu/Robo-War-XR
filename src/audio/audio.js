@@ -90,7 +90,9 @@ export class GameAudio {
     if (!this.servo) return; const v = this.servo[i], t = this.ctx.currentTime, k = Math.min(1, speed / 9);
     v.g.gain.setTargetAtTime(k * 0.085, t, 0.04); v.o.frequency.setTargetAtTime(58 + k * 150, t, 0.05); v.f.frequency.setTargetAtTime(300 + k * 1100, t, 0.05);
   }
-  setMusic(v) { if (this.musicBus) this.musicBus.gain.setTargetAtTime(v, this.ctx.currentTime, 0.6); }
+  setMusic(v = this.level || 0) { this.level = v; if (this.musicBus) this.musicBus.gain.setTargetAtTime(this.musicOn === false ? 0 : v, this.ctx.currentTime, 0.6); }
+  /** The cockpit's music switch. */
+  setMusicOn(on) { this.musicOn = on; this.setMusic(); }
   setMuted(m) { this.muted = m; if (this.master) this.master.gain.setTargetAtTime(m ? 0 : 0.85, this.ctx.currentTime, 0.05); }
   suspend() { this.ctx?.suspend(); }
   resume() { this.ctx?.resume(); }

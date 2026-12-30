@@ -1,61 +1,60 @@
-// KUMA arms. PilotArm: the player's robot arm, solved from shoulder to hand. ServiceArm: joint-driven, used in the yard and the cockpit.
+// Robot arms. PilotArm: the player's own arm, modelled in Blender (art/blender/arm.py). ServiceArm: the KUMA industrial arm used in the yard and the cockpit.
 import * as THREE from 'three/webgpu';
 import { createRigidMesh, createRigidSkeleton, solveIK } from './mech.js';
 
 const V = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z), COUNT = 8;
-const AXIS_Z = -1.5; // centre line of the wrist, in the model's bind space; every hinge pivots on it
-const BIND = { core: V(-10.11, 6.38, AXIS_Z), elbow: V(2.53, -2.64, AXIS_Z), short: V(-12.47, -12.16, AXIS_Z), hand: V(-19.18, -12.09, AXIS_Z) };
-export const ARM_SCALE = 0.11;
-const UPPER = BIND.core.distanceTo(BIND.elbow) * ARM_SCALE, FORE = BIND.elbow.distanceTo(BIND.short) * ARM_SCALE, LINK = BIND.short.distanceTo(BIND.hand) * ARM_SCALE;
-export const ARM_REACH = UPPER + FORE + LINK;
-const HIDE = new THREE.Matrix4().makeScale(0, 0, 0);
+// Bones of the pilot arm, in the order art/blender/arm.py numbers them
+const B = { MOUNT: 0, UPPER: 1, STAGE: 2, RAM: 3, FORE: 4, CUFF: 5, BALL: 6, HAND: 7, WRIST_RAMS: [[8, 9], [10, 11]], ELBOW_RAM: [12, 13] }, ARM_BONES = 14;
+export const FORE_LENGTH = 1.36;
+const UPPER_REST = 1.45, SLEEVE = 0.99, HOUSING = 0.36; // natural upper arm; where the sleeve ends; how far the elbow housing reaches back
+const UP = V(0, 1, 0.9).normalize(); // keeps the forearm's top plate facing the pilot at every angle, with no direction where it could flip
+const WRIST_FROM = [V(0.189, 0.135, 0.27), V(-0.189, 0.135, 0.27)], WRIST_TO = [V(0.106, 0.156, -0.105), V(-0.106, 0.156, -0.105)], ELBOW_FROM = V(0, -0.19, 0.3), ELBOW_TO = V(0, -0.235, -0.44);
 
-const mirrored = new WeakMap();
-/** Left-hand copy of a geometry, mirrored across the arm's hinge axis. */
-function mirrorZ(g) {
-  if (mirrored.has(g)) return mirrored.get(g);
-  const m = g.clone(), P = m.attributes.position, N = m.attributes.normal, I = m.index;
-  for (let i = 0; i < P.count; i++) { P.setZ(i, 2 * AXIS_Z - P.getZ(i)); N.setZ(i, -N.getZ(i)); }
-  for (let i = 0; i < I.count; i += 3) { const a = I.getX(i + 1); I.setX(i + 1, I.getX(i + 2)); I.setX(i + 2, a); }
-  mirrored.set(g, m); return m;
+const _x = V(), _y = V(), _z = V(), _a = V(), _b = V(), _f = V(), _u = V(), _fwd = V(), _side = V(), _e = V(), _t = V();
+/** Frame at `o` with -Z along `dir` and X as close to `side` as possible. */
+function frame(out, o, dir, side, k) {
+  _z.copy(dir).normalize().negate(); _x.copy(side).addScaledVector(_z, -side.dot(_z)); if (_x.lengthSq() < 1e-6) _x.set(1, 0, 0).addScaledVector(_z, -_z.x);
+  _x.normalize(); _y.crossVectors(_z, _x); return out.makeBasis(_x.multiplyScalar(k), _y.multiplyScalar(k), _z.multiplyScalar(k)).setPosition(o);
 }
 
-const _x = V(), _y = V(), _z = V(), _m = new THREE.Matrix4();
-/** Frame at `o` with X along `f` and Z as close to `hinge` as possible. */
-function frame(out, o, f, hinge, scale = 1) {
-  _x.copy(f).normalize(); _z.copy(hinge).addScaledVector(_x, -hinge.dot(_x)).normalize(); _y.crossVectors(_z, _x);
-  return out.makeBasis(_x, _y, _z).scale(V(scale, scale, scale)).setPosition(o);
-}
-const bindInverse = (o, to) => frame(new THREE.Matrix4(), o, V().subVectors(to, o), V(0, 0, 1)).invert();
-const INV = { upper: bindInverse(BIND.core, BIND.elbow), fore: bindInverse(BIND.elbow, BIND.short), link: bindInverse(BIND.short, BIND.hand), mount: new THREE.Matrix4().setPosition(BIND.core).invert() };
-
-const _sh = V(), _wa = V(), _u = V(), _f = V(), _n = V(), _d = V(), _back = V(), _pole = V(), _base = V();
 export class PilotArm {
-  constructor(side, geometry, material, scale = ARM_SCALE) {
-    this.side = side; this.scale = scale; this.k = scale / ARM_SCALE; this.skeleton = createRigidSkeleton(COUNT);
-    this.mesh = createRigidMesh(side < 0 ? mirrorZ(geometry) : geometry, material, this.skeleton);
-    this.elbow = V(); this.wrist = V(); this.hinge = V(-side, 0, 0); this.link = V(0, 0, 1);
-    this.high = 1; // 1: elbows high and wide, so the pilot sees them work. 0: hanging naturally, for views from outside
+  /** k: size, 1 for the arm the pilot sees. */
+  constructor(side, geometry, material, k = 1) {
+    this.side = side; this.k = k; this.skeleton = createRigidSkeleton(ARM_BONES); this.mesh = createRigidMesh(geometry, material, this.skeleton);
+    this.elbow = V(); this.out = V(side, 0, 0);
   }
-  /** shoulder, hand: positions; quat: hand orientation. The last link follows the hand like a real wrist, so the arm never looks glued on. */
-  update(shoulder, hand, quat) {
-    const s = this.side, b = this.skeleton.bones, S = this.scale, k = this.k;
-    _back.set(0, 0, 1).applyQuaternion(quat); _d.copy(shoulder).add(_pole.set(s * (0.7 + 0.6 * this.high), -0.9 + 1.85 * this.high, 0.35 - 0.7 * this.high)).sub(hand).normalize();
-    _d.multiplyScalar(0.85).addScaledVector(_back, 0.5).normalize(); this.link.lerp(_d, 0.5).normalize();
-    _wa.copy(hand).addScaledVector(this.link, LINK * k);
-    solveIK(shoulder, _wa, UPPER * k, FORE * k, _pole.set(s, -0.75 + 0.87 * this.high, 0.55 - 0.25 * this.high), this.elbow); this.wrist.copy(_wa);
-    _u.subVectors(this.elbow, shoulder); _f.subVectors(_wa, this.elbow); _n.crossVectors(_f, _u); // the bind pose bends about -Z
-    if (_n.lengthSq() > 1e-4) this.hinge.lerp(_n.normalize(), 0.6).normalize();
-    b[2].matrixWorld.multiplyMatrices(frame(_m, shoulder, _u, this.hinge, S), INV.upper); b[3].matrixWorld.copy(b[2].matrixWorld);
-    b[4].matrixWorld.multiplyMatrices(frame(_m, this.elbow, _f, this.hinge, S), INV.fore);
-    b[5].matrixWorld.multiplyMatrices(frame(_m, _wa, _d.subVectors(hand, _wa), this.hinge, S), INV.link);
-    // Mount: the bracket swings to face the arm while its base stays bolted to the hull behind the pilot
-    _y.set(-s * 0.3, 0.1, 1).normalize(); _z.copy(this.hinge).addScaledVector(_y, -this.hinge.dot(_y)).normalize(); _x.crossVectors(_y, _z);
-    _m.makeBasis(_x, _y, _z).scale(_base.set(S, S, S)).setPosition(shoulder); b[1].matrixWorld.multiplyMatrices(_m, INV.mount); b[0].matrixWorld.copy(b[1].matrixWorld);
-    b[6].matrixWorld.copy(HIDE); b[7].matrixWorld.copy(HIDE); // the tool head is replaced by the robot hand
+  /**
+   * shoulder, wrist: positions; quat: hand orientation; dir: which way the forearm points (elbow to wrist), taken from the pilot's own arm.
+   * The forearm always ends exactly at the wrist and a ball joint fills the bend, so hand and arm can never separate: the upper arm extends to make up any distance.
+   */
+  update(shoulder, wrist, quat, dir = null) {
+    const s = this.side, k = this.k, L = FORE_LENGTH * k, b = this.skeleton.bones, E = this.elbow;
+    if (dir) {
+      E.copy(wrist).addScaledVector(dir, -L);
+      for (let i = 0; i < 2; i++) { // keep the elbow outside the cab
+        const t = THREE.MathUtils.smoothstep(E.z, -1.25, -0.8); E.x = s * Math.max(s * E.x, 1.12 * t); if (E.z > -0.8) E.y = Math.min(E.y, -0.75);
+        E.sub(wrist).setLength(L).add(wrist);
+      }
+    } else solveIK(shoulder, _t.copy(wrist), UPPER_REST * k, L, _e.set(s, -0.75, 0.55), E), E.sub(wrist).setLength(L).add(wrist);
+    _f.subVectors(wrist, E).normalize(); _u.subVectors(E, shoulder); const D = _u.length(); _u.divideScalar(D || 1);
+    _side.crossVectors(_f, UP);
+    const F = frame(b[B.FORE].matrixWorld, E, _f, _side, k); _side.setFromMatrixColumn(F, 0).normalize();
+    const top = frame(b[B.UPPER].matrixWorld, shoulder, _u, _side, k); b[B.RAM].matrixWorld.copy(top).setPosition(E);
+    const stage = Math.max(SLEEVE * k, (SLEEVE * k + D - HOUSING * k) / 2); b[B.STAGE].matrixWorld.copy(top).setPosition(_a.copy(shoulder).addScaledVector(_u, stage));
+    // Wrist: the cuff rolls with the hand, the ball turns half way, the flange is the hand
+    _side.set(1, 0, 0).applyQuaternion(quat); _fwd.set(0, 0, -1).applyQuaternion(quat);
+    const cuff = frame(b[B.CUFF].matrixWorld, wrist, _f, _side, k); frame(b[B.BALL].matrixWorld, wrist, _a.addVectors(_f, _fwd), _side, k);
+    const hand = b[B.HAND].matrixWorld.compose(wrist, quat, _t.set(k, k, k));
+    B.WRIST_RAMS.forEach(([o, i], n) => this.ram(b[o], b[i], _a.copy(WRIST_FROM[n]).applyMatrix4(cuff), _b.copy(WRIST_TO[n]).applyMatrix4(hand)));
+    this.ram(b[B.ELBOW_RAM[0]], b[B.ELBOW_RAM[1]], _a.copy(ELBOW_FROM).applyMatrix4(b[B.RAM].matrixWorld), _b.copy(ELBOW_TO).applyMatrix4(F));
+    // Mount: bolted to the hull, facing out
+    frame(b[B.MOUNT].matrixWorld, shoulder, _t.set(s * 0.55, -0.05, -1), _e.set(1, 0, 0), k);
   }
+  /** Points a hydraulic ram from a to b. Both halves share its direction. */
+  ram(outer, inner, a, b) { _t.subVectors(b, a); frame(outer.matrixWorld, a, _t, _e.set(1, 0.2, 0), this.k); inner.matrixWorld.copy(outer.matrixWorld).setPosition(b); }
 }
 
+const AXIS_Z = -1.5; // centre line of the KUMA arm's wrist in its bind space
 // Joints of the full arm: bone, axis, pivot, limits (radians from the bind pose)
 const JOINTS = [
   { bone: 1, axis: V(0, 1, 0), at: V(-8.67, 13.1, 0.08), lim: [-3, 3] },
@@ -67,7 +66,7 @@ const JOINTS = [
   { bone: 7, axis: V(0, 0, 1), at: V(-24.13, -12.08, AXIS_Z), lim: [-1.4, 1.4] },
 ];
 const TIP = V(-26.4, -12.08, AXIS_Z), TOP = V(-8.67, 17.14, 0.08);
-const _p = V(), _a = V(), _t = V(), _g = V(), _r = new THREE.Matrix4(), _q = new THREE.Quaternion();
+const _p = V(), _g = V(), _r = new THREE.Matrix4();
 
 export class ServiceArm {
   /** root: Matrix4 placing the arm. The base plate sits at the root's origin and hangs along -Y. */

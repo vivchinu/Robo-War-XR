@@ -5,6 +5,15 @@ export const ENERGY_MAX = 100;
 export const BLAST_COST = 25;
 export const OVERDRIVE_MAX = 100;
 
+/** Power lever positions, front to back. deal: damage given, take: damage received, charge: energy per second. */
+export const POWER = [
+  { id: 'attack', label: 'ATTACK', deal: 1.25, take: 1.25, charge: 3 },
+  { id: 'even', label: 'EVEN', deal: 1, take: 1, charge: 5 },
+  { id: 'shield', label: 'SHIELD', deal: 0.8, take: 0.65, charge: 8 },
+];
+export const VENT = { energy: 40, wait: 20 }; // the vent lever trades a wait for energy
+export const HORN_WAIT = 5;
+
 export const OPPONENTS = [
   // poise: damage needed during a wind-up to interrupt it
   {

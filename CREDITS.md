@@ -15,10 +15,11 @@ Two 3D models in this game were made by other people. Both were changed for the 
 - Source: https://sketchfab.com/3d-models/kuma-heavy-robot-r-9000s-8b77bdbe705f4e9697790fd404da49a9
 - Author: https://sketchfab.com/Gevalt
 - Licence: [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/)
-- Used for: your robot's arms, the cockpit monitor arms and the service arms in the hangar (`public/models/kuma*`)
-- Changes: reduced from the original mesh, split into moving parts, textures resized, tool head replaced by a robot hand
+- Used for: the arms that hold the two cockpit screens, and the service arms in the hangar (`public/models/kuma*`)
+- Changes: reduced from the original mesh, split into moving parts, textures resized
 
 **The KUMA licence does not allow commercial use.** To sell this game, run adverts in it or use it for paid
 work, replace the KUMA model first or get permission from its author.
 
-Everything else (the other robots, the cockpit, the shipyard, textures, effects and sounds) is made in code.
+Everything else was made for this game. The cockpit and your robot's arms were modelled in Blender
+(`art/blender`). The other robots, the shipyard, textures, effects and sounds are made in code.

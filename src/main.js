@@ -81,6 +81,7 @@ async function boot() {
     if (game.cinema.active) { if (e.code === 'Space' || e.code === 'Enter') { e.preventDefault(); game.cinema.skip(); } return; }
     if (e.code === 'Enter') return void game.pressButton(0);
     const n = ['Digit1', 'Digit2', 'Digit3', 'Digit4'].indexOf(e.code); if (n >= 0) game.pressButton(n);
+    const control = { KeyG: 'power', KeyV: 'vent', KeyH: 'horn' }[e.code]; if (control && !e.repeat) game.controls.operate(control);
     if (e.code === 'KeyP') game.paused ? game.resume() : game.pause();
   });
 
@@ -96,7 +97,7 @@ async function boot() {
 
   function tick(dt, frame) {
     if (mode === 'xr' && frame && session) game.input.updateXR(frame, renderer.xr.getReferenceSpace(), session, dt);
-    else if (mode === 'desktop') game.input.updateDesktop(game.paused ? 0.0001 : dt);
+    else if (mode === 'desktop') { game.input.updateDesktop(game.paused ? 0.0001 : dt); canvas.style.cursor = game.controls.hot !== null ? 'pointer' : ''; }
     if (mode !== 'xr' || frame) game.update(dt);
   }
   const dev = { manual: false }; // tests set manual and call tick() themselves

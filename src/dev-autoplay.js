@@ -1,4 +1,6 @@
 // Development only. Plays the game through the desktop input in simulated time, so every rule can be checked in seconds.
+import { STEPS } from './game/guide.js';
+
 export function driver(robo) {
   const g = robo.game, d = g.input.desk, DT = 1 / 72;
   robo.dev.manual = true;
@@ -20,19 +22,20 @@ export function driver(robo) {
 
 export function playGuide(robo) {
   const { g, d, adv, hold, act } = driver(robo), log = [], G = g.guide;
-  const past = (n) => () => G.i > n || g.state !== 'guide';
+  const at = (id) => STEPS.findIndex((s) => s.id === id), past = (id) => () => G.i > at(id) || g.state !== 'guide';
   const run = {
-    calibrate: () => hold('KeyR', 5, past(0)),
-    mirror: () => { for (let i = 0; i < 12 && G.i === 1; i++) { hold('Space', 0.3); adv(0.3); } adv(2, past(1)); },
-    punch: () => { for (let i = 0; i < 12 && G.i === 2 && !G.finished; i++) act.punch(i % 2); adv(2, past(2)); },
-    guard: () => hold('Space', 14, past(3)),
-    dodge: () => { for (const k of ['KeyA', 'KeyD', 'KeyS']) { hold(k, 0.5); adv(0.3); } adv(2, past(4)); },
-    throw: () => { for (let n = 0; n < 4 && !g.stats.carHits && G.i === 5; n++) { const c = act.aimAtCar(), held = act.grab(); act.toss(); log.push(`  car ${c ? 'found' : 'none'}, held ${held}, hits ${g.stats.carHits}`); } adv(2, past(5)); },
-    blast: () => { for (let i = 0; i < 5 && !G.finished && G.i === 6; i++) act.blast(i % 2); adv(2, past(6)); },
-    overdrive: () => hold('KeyR', 7, past(7)),
+    calibrate: () => hold('KeyR', 5, past('calibrate')),
+    mirror: () => { for (let i = 0; i < 12 && G.i === at('mirror'); i++) { hold('Space', 0.3); adv(0.3); } adv(2, past('mirror')); },
+    cockpit: () => { g.controls.operate('vent'); adv(3, past('cockpit')); },
+    punch: () => { for (let i = 0; i < 12 && G.i === at('punch') && !G.finished; i++) act.punch(i % 2); adv(2, past('punch')); },
+    guard: () => hold('Space', 14, past('guard')),
+    dodge: () => { for (const k of ['KeyA', 'KeyD', 'KeyS']) { hold(k, 0.5); adv(0.3); } adv(2, past('dodge')); },
+    throw: () => { for (let n = 0; n < 4 && !g.stats.carHits && G.i === at('throw'); n++) { const c = act.aimAtCar(), held = act.grab(); act.toss(); log.push(`  car ${c ? 'found' : 'none'}, held ${held}, hits ${g.stats.carHits}`); } adv(2, past('throw')); },
+    blast: () => { for (let i = 0; i < 5 && !G.finished && G.i === at('blast'); i++) act.blast(i % 2); adv(2, past('blast')); },
+    overdrive: () => hold('KeyR', 7, past('overdrive')),
   };
   adv(1);
-  Object.entries(run).forEach(([id, f], i) => { if (G.i !== i || g.state !== 'guide') return log.push(`SKIPPED ${id} (at ${G.i} ${g.state})`); f(); const ok = past(i)(); log.push(`${ok ? 'PASS' : 'FAIL'} ${id}  ${JSON.stringify(g.stats)} progress ${G.progress.toFixed(2)}`); if (!ok) G.skip(); });
+  Object.entries(run).forEach(([id, f], i) => { if (G.i !== i || g.state !== 'guide') return log.push(`SKIPPED ${id} (at ${G.i} ${g.state})`); f(); const ok = past(id)(); log.push(`${ok ? 'PASS' : 'FAIL'} ${id}  ${JSON.stringify(g.stats)} progress ${G.progress.toFixed(2)}`); if (!ok) G.skip(); });
   d.keys.clear(); log.push('end state ' + g.state);
   return log;
 }

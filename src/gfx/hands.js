@@ -1,12 +1,12 @@
 // Articulated hands driven by 25 tracked joints: the pilot's gloves, the giant robot hands and the guide holograms.
 import * as THREE from 'three/webgpu';
-import { Builder, PATTERN as P, capsule, cyl } from './builder.js';
+import { Builder, PATTERN as P, capsule, cyl, lathe, smoothNormals } from './builder.js';
 import { createRigidMesh, createRigidSkeleton, segmentMatrix } from './mech.js';
 import { PilotArm } from './arm.js';
 import { J, LONG_FINGERS, FINGER_DATA, THUMB_DATA } from '../xr/syntheticHand.js';
 
-// Bones: 0 palm, 1-3 thumb, 4-6 index, 7-9 middle, 10-12 ring, 13-15 pinky, 16 forearm (glove sleeve only; robot arms live in arm.js)
-const BONES = 17, FOREARM = 16;
+// Bones: 0 palm, 1-3 thumb, 4-6 index, 7-9 middle, 10-12 ring, 13-15 pinky, 16 forearm, 17 wrist and 18 upper arm (glove only; robot arms live in arm.js)
+const BONES = 19, FOREARM = 16, WRIST = 17, SHOULDER = 18, GONE = new THREE.Matrix4().makeScale(0, 0, 0);
 const SEGMENTS = []; // [bone, jointA, jointB, nominal length]
 for (let s = 0; s < 3; s++) SEGMENTS.push([1 + s, J.THUMB[s], J.THUMB[s + 1], THUMB_DATA.len[s]]);
 LONG_FINGERS.forEach((ids, f) => { for (let s = 0; s < 3; s++) SEGMENTS.push([4 + f * 3 + s, ids[s + 1], ids[s + 2], FINGER_DATA[f].len[s]]); });
@@ -38,14 +38,20 @@ function gloveGeometry(m) {
     if (!(thumb && s === 0)) b.box([r * 1.5, 0.0045, len * 0.46], [0, r * 0.92, -len * 0.52], { ...(s === 1 ? yellow : dark), bevel: 0.0015 });
     if (s === 2) b.box([r * 1.3, 0.003, len * 0.4], [0, -r * 0.84, -len * 0.6], { ...dark, bevel: 0.001 });
   }
-  b.setBone(FOREARM); // along -Z from the elbow end to the wrist, nominal 0.25 m
-  const sleeve = (z0, z1, r0, r1, o) => b.add(cyl(r0, Math.abs(z1 - z0), 18, { r2: r1, bevel: 0.003 }), { ...o, pos: [0, 0, (z0 + z1) / 2], rot: [-Math.PI / 2, 0, 0], scale: [1, 1, 0.86] });
-  sleeve(0.06, -0.155, 0.056, 0.047, cloth);
-  sleeve(-0.15, -0.166, 0.05, 0.048, yellow);
-  sleeve(-0.166, -0.186, 0.046, 0.045, dark);
-  sleeve(-0.186, -0.2, 0.0475, 0.0465, yellow);
-  sleeve(-0.2, -0.25, 0.041, 0.034, dark);
-  sleeve(-0.045, -0.055, 0.0535, 0.053, pale);
+  // Jacket sleeve: along -Z from the elbow to the wrist, nominal 0.262 m, slightly flattened, with folds where cloth gathers
+  b.setBone(FOREARM);
+  const L = 0.262, ring = (r, z) => [r, z], sleeve = (list, o, seg = 24) => { const g = lathe(list.map(([r, z]) => [r, -z]), seg); smoothNormals(g, 62); b.add(g, { ...o, rot: [-Math.PI / 2, 0, 0], scale: [1, 1, 0.86] }); };
+  const folds = [[0, 0.052], [0.026, 0.05], [0.043, 0.038], [0.052, 0.016], [0.0555, -0.01]]; for (let i = 0; i <= 16; i++) { const t = i / 16; folds.push(ring(0.056 - t * 0.0125 + Math.sin(t * 21) * 0.0011 * (0.4 + t), -0.03 - t * (L - 0.095))); }
+  sleeve(folds, cloth);
+  sleeve([[0.0535, -0.05], [0.0562, -0.052], [0.0552, -0.066], [0.0525, -0.068]], pale); // reflective band
+  sleeve([[0.04, -0.186], [0.0455, -0.188], [0.0462, -0.194], [0.0452, -0.212], [0.0445, -0.214], [0.036, -0.215]], yellow);
+  sleeve([[0.036, -0.206], [0.0425, -0.212], [0.0432, -0.222], [0.0418, -0.236], [0.0388, -0.243], [0.03, -0.246]], dark);
+  b.box([0.03, 0.005, 0.03], [0, 0.0405, -0.145], { ...dark, bevel: 0.002 }); b.box([0.022, 0.002, 0.022], [0, 0.0436, -0.145], { color: 0x39c6ff, emissive: 0.35, bevel: 0.0006 }); // wrist computer
+  b.setBone(SHOULDER); // along -Z from the shoulder to the elbow, nominal 0.29 m; the round end sits inside the forearm's
+  { const up = [[0, 0.058], [0.03, 0.051], [0.051, 0.03], [0.058, 0]]; for (let i = 0; i <= 14; i++) { const t = i / 14; up.push([0.059 - t * 0.005 + Math.sin(t * 17) * 0.0012, -t * 0.262]); } up.push([0.05, -0.29], [0.04, -0.315], [0.022, -0.332], [0, -0.338]); sleeve(up, cloth); }
+  sleeve([[0.05, -0.236], [0.0605, -0.24], [0.0615, -0.252], [0.0605, -0.33], [0.05, -0.336]].map(([r, z]) => [r * 0.985, z * 0.98 + 0.02]), dark); // elbow pad
+  b.setBone(WRIST); // a soft gaiter centred on the wrist joint closes the glove at every angle
+  { const p = []; for (let i = 0; i <= 14; i++) { const a = Math.PI * (0.04 + 0.92 * i / 14); p.push([Math.sin(a) * (0.034 + (i % 2 ? 0.0012 : -0.0008)), Math.cos(a) * 0.034]); } const g = lathe(p.reverse(), 22); smoothNormals(g, 80); b.add(g, { ...dark, rot: [-Math.PI / 2, 0, 0], scale: [1, 1, 0.8] }); }
   return b.build({ skinned: true });
 }
 
@@ -75,10 +81,6 @@ function robotGeometry(m) {
     // knuckle bar
     b.add(cyl(0.0088, 0.082, 14, { bevel: 0.002 }), { ...dark, pos: [0.004, 0.002, -0.0885], rot: across });
     for (let f = 0; f < 4; f++) { b.add(cyl(0.0118, 0.0165, 14, { bevel: 0.0016 }), { ...steel, pos: [FINGER_DATA[f].prox[0], 0.002, FINGER_DATA[f].prox[2] + 0.004], rot: across }); b.box([0.0145, 0.008, 0.017], [FINGER_DATA[f].prox[0], 0.0135, FINGER_DATA[f].prox[2] + 0.006], { ...yellow, bevel: 0.003 }); }
-    // wrist coupling that meets the arm's last link
-    b.add(cyl(0.034, 0.018, 24, { bevel: 0.004 }), { ...dark, pos: [0.002, -0.002, -0.004], rot: along }); b.add(cyl(0.038, 0.012, 24, { bevel: 0.003 }), { ...steel, pos: [0.002, -0.002, 0.009], rot: along });
-    b.add(cyl(0.0345, 0.006, 24, { bevel: 0 }), { ...cyan, pos: [0.002, -0.002, 0.0175], rot: along }); b.add(cyl(0.04, 0.014, 24, { bevel: 0.004 }), { ...yellow, pos: [0.002, -0.002, 0.027], rot: along }); b.add(cyl(0.03, 0.03, 18, { bevel: 0.003 }), { ...dark, pos: [0.002, -0.002, 0.045], rot: along });
-    for (let i = 0; i < 8; i++) { const a = (i / 8) * Math.PI * 2; b.add(cyl(0.0032, 0.003, 6), { ...brass, pos: [0.002 + Math.cos(a) * 0.0345, -0.002 + Math.sin(a) * 0.0345, 0.0025], rot: along }); }
   });
   for (const [bone, , , len] of SEGMENTS) {
     b.setBone(bone);
@@ -96,43 +98,48 @@ function robotGeometry(m) {
   return b.build({ skinned: true });
 }
 
-const _a = new THREE.Vector3(), _b = new THREE.Vector3(), _u = new THREE.Vector3(), _s = new THREE.Vector3(), _el = new THREE.Vector3(), _w = new THREE.Vector3();
+const V = () => new THREE.Vector3(), _a = V(), _b = V(), _u = V(), _s = V(), _d = V(), _f = V(), _q = new THREE.Quaternion(), _qi = new THREE.Quaternion();
+const PALM = Math.hypot(...FINGER_DATA[1].prox); // wrist to middle knuckle on the modelled hand
 
 export class HandRig {
-  /** kind: 'glove' | 'robot'. arm: { geometry, material } adds the KUMA arm behind a robot hand. */
+  /** kind: 'glove' | 'robot'. arm: { geometry, material } adds the robot's arm behind a robot hand. */
   constructor(kind, handedness, material, arm = null) {
     this.side = handedness === 'left' ? -1 : 1;
     this.kind = kind;
     this.skeleton = createRigidSkeleton(BONES);
     this.mesh = createRigidMesh(kind === 'glove' ? gloveGeometry(this.side) : robotGeometry(this.side), material, this.skeleton);
     this.arm = arm ? new PilotArm(this.side, arm.geometry, arm.material) : null;
-    this.wrist = new THREE.Vector3(); // drawn wrist position
-    this.elbow = new THREE.Vector3();
-    this.scale = 1;
+    this.size = 1; // the pilot's hand compared with the modelled one, learned while playing
   }
 
-  /**
-   * joints: {pos[25], quat[25]}; wrist: where to draw the wrist; scale: size relative to the tracked hand;
-   * shoulder: anchor for the arm IK (robot) or an estimated elbow direction (glove).
-   */
-  update(joints, wrist, scale, shoulder) {
-    const bones = this.skeleton.bones, p = joints.pos, q = joints.quat;
-    this.wrist.copy(wrist); this.scale = scale;
-    bones[0].matrixWorld.compose(wrist, q[0], _s.set(scale, scale, scale));
+  /** Glove: drawn exactly over the tracked hand, at the pilot's own hand size. body: the solved arm (dir, elbow, shoulder), or null for a guide hand. */
+  update(joints, wrist, body = null) {
+    const bones = this.skeleton.bones, p = joints.pos, q = joints.quat, W = bones[0].matrixWorld;
+    const measured = p[J.MIDDLE[1]].distanceTo(p[0]) / PALM; if (measured > 0.7 && measured < 1.4) this.size += (measured - this.size) * 0.04;
+    const k = this.size; W.compose(wrist, q[0], _s.set(k, k, k));
     for (const [bone, ja, jb, len] of SEGMENTS) {
-      _a.subVectors(p[ja], p[0]).multiplyScalar(scale).add(wrist);
-      _b.subVectors(p[jb], p[0]).multiplyScalar(scale).add(wrist);
-      _u.set(0, 1, 0).applyQuaternion(q[ja]);
-      const m = segmentMatrix(bones[bone].matrixWorld, _a, _b, _u, len * scale), e = m.elements;
-      for (let i = 0; i < 12; i++) e[i] *= scale; // basis was unit length; keep the measured bone length on Z
+      _a.subVectors(p[ja], p[0]).add(wrist); _b.subVectors(p[jb], p[0]).add(wrist); _u.set(0, 1, 0).applyQuaternion(q[ja]);
+      const e = segmentMatrix(bones[bone].matrixWorld, _a, _b, _u, len).elements; for (let i = 0; i < 8; i++) e[i] *= k; // thickness follows the hand, length follows the joints
     }
-    if (this.kind === 'glove') {
-      // Elbow: behind the wrist, pulled toward the body so sleeves look natural.
-      _el.set(0, 0, 1).applyQuaternion(q[0]);
-      _w.set(this.side * 0.24, -0.42, 0.1).sub(wrist).normalize();
-      _el.lerp(_w, 0.45).normalize().multiplyScalar(0.25).add(wrist);
-      segmentMatrix(bones[FOREARM].matrixWorld, _el, wrist, _u.set(0, 1, 0).applyQuaternion(q[0]), 0.25);
-      this.elbow.copy(_el);
-    } else if (this.arm && shoulder) { this.arm.update(shoulder, _w.set(0, 0, 0.056 * scale).applyQuaternion(q[0]).add(wrist), q[0]); this.elbow.copy(this.arm.elbow); }
+    _f.set(0, 0, -1).applyQuaternion(q[0]); _d.copy(body ? body.dir : _f); _u.set(0, 1, 0).applyQuaternion(q[0]);
+    _a.copy(wrist).addScaledVector(_d, -0.262 * k); this.place(bones[FOREARM], _a, _d, _u, k); this.place(bones[WRIST], wrist, _b.addVectors(_d, _f), _u, k);
+    if (body) segmentMatrix(bones[SHOULDER].matrixWorld, body.shoulder, _a, _u.set(0, 0.6, 1), 0.29); else bones[SHOULDER].matrixWorld.copy(GONE);
+  }
+  place(bone, at, dir, up, k) { _b.copy(at).add(dir); segmentMatrix(bone.matrixWorld, at, _b, up); const e = bone.matrixWorld.elements; for (let i = 0; i < 12; i++) e[i] *= k; }
+
+  /**
+   * Robot hand: the pilot's finger directions on the robot's own finger lengths, so knuckles and joints always stay together, whatever the pilot's hand size.
+   * quat: hand orientation to draw; shoulder, dir: where the arm starts and which way the forearm points.
+   */
+  drive(joints, wrist, quat, scale, shoulder, dir) {
+    const bones = this.skeleton.bones, p = joints.pos, q = joints.quat, s = this.side; bones[0].matrixWorld.compose(wrist, quat, _s.set(scale, scale, scale));
+    _q.copy(quat).multiply(_qi.copy(q[0]).invert()); // from the tracked hand to the drawn hand
+    for (const [bone, ja, jb, len] of SEGMENTS) {
+      const first = (bone - 1) % 3 === 0, base = bone < 4 ? THUMB_DATA.meta : FINGER_DATA[((bone - 4) / 3) | 0].prox;
+      if (first) _a.set(base[0] * s, base[1], base[2]).multiplyScalar(scale).applyQuaternion(quat).add(wrist); else _a.copy(_b);
+      _d.subVectors(p[jb], p[ja]).normalize().applyQuaternion(_q); _b.copy(_a).addScaledVector(_d, len * scale); _u.set(0, 1, 0).applyQuaternion(q[ja]).applyQuaternion(_q);
+      const e = segmentMatrix(bones[bone].matrixWorld, _a, _b, _u).elements; for (let i = 0; i < 12; i++) e[i] *= scale;
+    }
+    this.arm?.update(shoulder, wrist, quat, dir);
   }
 }

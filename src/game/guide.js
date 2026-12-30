@@ -29,6 +29,12 @@ export const STEPS = [
     check: (g, dt, s) => { s.m ||= [0, 0]; g.input.hands.forEach((h, i) => { if (h.tracked) s.m[i] += Math.min(h.speed, 1.2) * dt; }); return (Math.min(1, s.m[0] / 0.75) + Math.min(1, s.m[1] / 0.75)) / 2; },
   },
   {
+    id: 'cockpit', title: 'WORK THE COCKPIT', key: 'Press V, or click the red lever',
+    text: 'Reach to the red lever on your right. Close your hand on it, pull it back, then let go. It fills your energy.',
+    demo: (t, L, R) => { L.on = false; const k = (t * 0.42) % 1, near = smooth(Math.min(1, k / 0.25)), shut = smooth(Math.min(1, Math.max(0, (k - 0.25) / 0.1))), pull = smooth(Math.min(1, Math.max(0, (k - 0.4) / 0.25))), open = k > 0.85 ? 1 : 0; P(R, 0.4 + 0.09 * near, -0.24 - 0.07 * near, -0.24 - 0.03 * near + 0.12 * pull, Q.R.fistForward, lerpPose(POSES.open, POSES.fist, open ? 0 : shut, mixA)); },
+    enter: (g) => { g.ventWait = 0; }, check: (g) => g.stats.vents,
+  },
+  {
     id: 'punch', title: 'PUNCH', key: 'Left / right click',
     text: 'Make a fist and punch straight at the robot. Fast punches hurt more. Aim high for head shots.',
     demo: (t, L, R) => { const k = (t * 0.8) % 1, hit = k < 0.3 ? smooth(k / 0.3) : k < 0.42 ? 1 : 1 - smooth((k - 0.42) / 0.58), right = Math.floor(t * 0.8) % 2; P(L, -0.14, -0.22, -0.28 - (right ? 0 : hit * 0.25), Q.L.fistForward, POSES.fist); P(R, 0.14, -0.22, -0.28 - (right ? hit * 0.25 : 0), Q.R.fistForward, POSES.fist); },

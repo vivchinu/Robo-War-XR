@@ -11,7 +11,7 @@
     "preview": "vite preview",
     "preview:quest": "vite preview --mode quest --host",
     "test": "node --test \"tests/*.test.js\"",
-    "bake": "node scripts/bake-cockpit.mjs",
+    "art": "node scripts/build-blender.mjs --model",
     "models": "node scripts/build-models.mjs"
   },
   "dependencies": {

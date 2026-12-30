@@ -118,12 +118,23 @@ export function capsule(r0, r1, len, seg = 10) {
   return g;
 }
 
-function smoothNormals(g) {
-  const pos = g.attributes.position, nor = g.attributes.normal, map = new Map();
+/** A coarse copy of a rigid skinned mesh, for drawing it very small: corners that share a bone and a `cell`-sized box become one. */
+export function coarse(geo, cell) {
+  const P = geo.attributes.position, S = geo.attributes.skinIndex, ix = geo.index.array, seen = new Map(), to = new Uint32Array(P.count), idx = [], done = new Set();
+  for (let i = 0; i < P.count; i++) { const k = `${S.getX(i)},${Math.round(P.getX(i) / cell)},${Math.round(P.getY(i) / cell)},${Math.round(P.getZ(i) / cell)}`; if (!seen.has(k)) seen.set(k, i); to[i] = seen.get(k); }
+  for (let i = 0; i < ix.length; i += 3) { const a = to[ix[i]], b = to[ix[i + 1]], c = to[ix[i + 2]], k = [a, b, c].sort((x, y) => x - y).join(); if (a !== b && b !== c && a !== c && !done.has(k)) { done.add(k); idx.push(a, b, c); } }
+  const out = new THREE.BufferGeometry(); for (const [n, a] of Object.entries(geo.attributes)) out.setAttribute(n, a); out.setIndex(idx); out.computeBoundingSphere(); return out;
+}
+
+/** Averages normals where faces meet at less than `angle` degrees. */
+export function smoothNormals(g, angle = 180) {
+  const pos = g.attributes.position, nor = g.attributes.normal, map = new Map(), limit = Math.cos(THREE.MathUtils.degToRad(angle)), src = nor.array.slice();
   const key = (i) => `${Math.round(pos.getX(i) * 1e4)},${Math.round(pos.getY(i) * 1e4)},${Math.round(pos.getZ(i) * 1e4)}`;
-  for (let i = 0; i < pos.count; i++) { const k = key(i), v = map.get(k) || new THREE.Vector3(); v.add(_n.fromBufferAttribute(nor, i)); map.set(k, v); }
-  for (const v of map.values()) v.normalize();
-  for (let i = 0; i < pos.count; i++) { const v = map.get(key(i)); nor.setXYZ(i, v.x, v.y, v.z); }
+  for (let i = 0; i < pos.count; i++) { const k = key(i); if (!map.has(k)) map.set(k, []); map.get(k).push(i); }
+  for (const same of map.values()) for (const i of same) {
+    _n.set(0, 0, 0); for (const j of same) if (src[i * 3] * src[j * 3] + src[i * 3 + 1] * src[j * 3 + 1] + src[i * 3 + 2] * src[j * 3 + 2] >= limit) _n.add(_v.fromArray(src, j * 3));
+    _n.normalize(); nor.setXYZ(i, _n.x, _n.y, _n.z);
+  }
 }
 
 export class Builder {

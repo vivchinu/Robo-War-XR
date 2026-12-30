@@ -3,8 +3,9 @@
 A robot fighting game for Meta Quest 3 that runs in the headset's browser. You sit in the cockpit and a
 five-metre robot copies your hands. It uses WebGPU, WebXR and hand tracking.
 
-Two robot models are by other artists: **MARK 5** and the **KUMA** arms. The KUMA model may not be used
-commercially. See [CREDITS.md](CREDITS.md). Everything else is made in code.
+Two robot models are by other artists: **MARK 5**, and the **KUMA** arm that holds the cockpit screens and
+works in the hangar. The KUMA model may not be used commercially. See [CREDITS.md](CREDITS.md). The cockpit
+and your robot's arms are modelled in Blender for this game, and everything else is made in code.
 
 **Play it: https://vivchinu.github.io/Robo-War-XR/** (open it in Quest Browser, or on a PC with a mouse)
 
@@ -35,7 +36,7 @@ The line under the buttons on the start page says which one you have.
 
 ## Hand moves
 
-The first launch runs an eight-step guide with ghost hands to copy. Each step finishes when the tracker
+The first launch runs a nine-step guide with ghost hands to copy. Each step finishes when the tracker
 sees you do the move.
 
 | Move | How |
@@ -51,6 +52,20 @@ sees you do the move.
 
 Controllers also work: squeeze the grip or trigger to make a fist.
 
+## The cockpit
+
+Everything here works by hand. A handle lights up when your open hand is near it. Close your hand to take
+hold, and open it to let go. Your robot's arm waits while you do this.
+
+| Control | Where | What it does |
+| --- | --- | --- |
+| Power lever | Left console | Forward: hit 25% harder, take 25% more damage, charge slowly. Back: take 35% less, hit 20% softer, charge fast. Middle: balanced. |
+| Red vent lever | Right console | Pull it back for 40 energy. Ready again after 20 seconds. |
+| Horn | Above you, right | Pull it down to provoke a waiting opponent into attacking. Good for parries. |
+| Switches | Right console | Headlights, wipers, cabin lights and music. Press them with a pointing finger. |
+| Two screens | Left and right | Take hold and put them where you like. The game remembers. |
+| Hologram | Right console | Swipe your open hand past your robot to spin it. |
+
 On a PC, choose **Play with mouse**. The keys are listed on screen.
 
 ## Opponents and scenes
@@ -65,19 +80,24 @@ In VR the scenes never move your view: each shot is a fixed viewpoint reached th
 
 - `src/xr/gestures.js`, `TUNING`: how fast a punch must be, how far to lean, and so on.
 - `src/game/mapping.js`: how far the robot's hands travel for yours.
-- `src/game/combat.js`, `OPPONENTS`: health, speed and attacks of each robot.
+- `src/game/combat.js`, `OPPONENTS`: health, speed and attacks of each robot. `POWER` and `VENT`: the levers.
+- `src/game/controls.js`, `GRAB`: how near and how slow a hand must be to take hold of a control.
+- `src/xr/tracking.js`, `TRACK`: hand smoothing, and how long a lost hand keeps moving.
 - `src/game/cinema.js`: the shots, their length and their cameras.
 - `?hz=90` asks for a different refresh rate (the default is 72). `?api=webgl` forces WebGL 2.
 
 ## Rebuilding the models
 
-- `npm run bake` rebuilds the cockpit and its baked lighting. Run it after editing `scripts/cockpit-shell.mjs`.
+- `npm run art` rebuilds the cockpit and your robot's arms with Blender (made with 5.1). It takes about two
+  minutes, most of it for the cockpit's lighting. The shapes are in `art/blender/cockpit.py` and `arm.py`. To look
+  at the result in Blender, open `art/cockpit.blend` or `art/arm.blend`. Edit the scripts, not those files: each
+  rebuild replaces them.
 - `npm run models` rebuilds MARK 5 and KUMA from the original downloads. Put `mech_with_arms.glb` and
   `kuma_heavy_robot_r-9000s.glb` in a folder called `models-src`. Git ignores that folder.
 
 ## Testing without a headset
 
-- `npm test` checks gestures, reach and combat rules.
+- `npm test` checks gestures, hand tracking, cockpit controls, reach and combat rules.
 - `http://localhost:5199/?emulate` simulates a Quest 3 with tracked hands. Add `&controllers`, `&stereo`,
   `&api=webgl`, or `&timer` (keeps running while the window is hidden).
 - `src/dev-autoplay.js` and `src/dev-xrplay.js` play the game by script. They are not in the build.
